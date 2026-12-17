@@ -45,3 +45,11 @@ model Session {
 
   @@index([expiresAt])
 }
+
+model AllowedDiscordUser {
+  id        String   @id
+  note      String?
+  addedBy   String?
+  role      String   @default("member")
+  addedAt   DateTime @default(now())
+}

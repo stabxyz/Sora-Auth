@@ -30,7 +30,21 @@ export default function Vault({
   const [importOpen, setImportOpen] = useState(false);
   const [renameFor, setRenameFor] = useState<Row | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const toast = useToast();
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/me', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { admin?: boolean } | null) => {
+        if (active && j?.admin) setIsAdmin(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const dragIdxRef = useRef<{ fromIdx: number | null }>({ fromIdx: null });
 
@@ -196,6 +210,7 @@ export default function Vault({
             onTrash={() => setTrashOpen(true)}
             onLock={onLock}
             onLogout={onLogout}
+            showAdmin={isAdmin}
           />
         </div>
       </header>
@@ -292,6 +307,7 @@ function Menu(props: {
   onTrash: () => void;
   onLock: () => void;
   onLogout: () => Promise<void>;
+  showAdmin: boolean;
 }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -340,6 +356,17 @@ function Menu(props: {
           >
             trash
           </button>
+          {props.showAdmin ? (
+            <>
+              <div className="my-1 border-t border-ink-700" />
+              <a
+                className="block w-full text-left px-3 py-2 text-sm hover:bg-ink-800"
+                href="/admin"
+              >
+                admin panel
+              </a>
+            </>
+          ) : null}
           <div className="my-1 border-t border-ink-700" />
           <button
             className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800"
