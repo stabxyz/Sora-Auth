@@ -18,19 +18,24 @@ function publicOrigin(req: NextRequest): string {
 export async function GET(req: NextRequest): Promise<Response> {
   const passwordRequired = Boolean(process.env.SITE_PASSWORD);
   const discordRequired = Boolean(process.env.DISCORD_BOT_TOKEN);
+  const jar = await cookies();
+  const step1Done = jar.get('sa_gate_step1')?.value === 'ok';
   let authorizeUrl: string | null = null;
   if (discordRequired) {
     const clientId = getClientId();
     if (clientId) {
-      const state = randomBytes(16).toString('hex');
-      const jar = await cookies();
-      jar.set('sa_oauth_state', state, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 10,
-      });
+      const existing = jar.get('sa_oauth_state')?.value;
+      const valid = typeof existing === 'string' && /^[0-9a-f]{32}$/i.test(existing);
+      const state = valid ? existing : randomBytes(16).toString('hex');
+      if (!valid) {
+        jar.set('sa_oauth_state', state, {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 60 * 10,
+        });
+      }
       const origin = publicOrigin(req);
       const params = new URLSearchParams({
         response_type: 'token',
@@ -45,6 +50,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   return Response.json({
     passwordRequired,
     discordRequired,
+    step1Done,
     authorizeUrl,
   });
 }

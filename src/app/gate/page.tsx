@@ -48,11 +48,31 @@ function GateForm() {
   async function loadStatus(): Promise<{
     passwordRequired: boolean;
     discordRequired: boolean;
+    step1Done: boolean;
     authorizeUrl: string | null;
   }> {
     const r = await fetch('/api/gate/status', { cache: 'no-store' });
     if (!r.ok) throw new Error('could not read gate status');
     return r.json();
+  }
+
+  async function resolveStep(): Promise<void> {
+    try {
+      const s = await loadStatus();
+      setAuthorizeUrl(s.authorizeUrl);
+      if (s.passwordRequired && !s.step1Done) {
+        setStep('password');
+        return;
+      }
+      if (s.discordRequired) {
+        setStep('discord');
+        return;
+      }
+      window.location.href = next;
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setStep('password');
+    }
   }
 
   async function exchangeToken(): Promise<'ok' | 'need_password' | 'retry' | 'failed'> {
@@ -91,31 +111,13 @@ function GateForm() {
 
   useEffect(() => {
     (async () => {
-      try {
-        const s = await loadStatus();
-        setAuthorizeUrl(s.authorizeUrl);
-
-        if (pendingToken.current) {
-          const outcome = await exchangeToken();
-          if (outcome === 'ok') return;
-          if (outcome === 'need_password') {
-            setStep('password');
-            return;
-          }
-          if (outcome === 'retry') {
-            setStep('discord');
-            return;
-          }
-          setStep(s.passwordRequired ? 'password' : 'discord');
-          return;
-        }
-        if (s.passwordRequired) setStep('password');
-        else if (s.discordRequired) setStep('discord');
-        else window.location.href = next;
-      } catch (e) {
-        setErr(e instanceof Error ? e.message : String(e));
-        setStep('password');
+      if (pendingToken.current) {
+        const outcome = await exchangeToken();
+        if (outcome === 'ok') return;
+        await resolveStep();
+        return;
       }
+      await resolveStep();
     })();
 
   }, []);
@@ -138,20 +140,16 @@ function GateForm() {
       if (!r.ok || !j.ok) throw new Error(j.error ?? 'wrong password');
       setPassword('');
       if (j.next === 'discord') {
+        if (pendingToken.current) {
+          const outcome = await exchangeToken();
+          if (outcome === 'ok') return;
+          pendingToken.current = null;
+        }
         try {
           const s = await loadStatus();
           setAuthorizeUrl(s.authorizeUrl);
         } catch {
           /* leave existing URL */
-        }
-        if (pendingToken.current) {
-          const outcome = await exchangeToken();
-          if (outcome === 'ok') return;
-          if (outcome === 'retry') {
-            setStep('discord');
-            return;
-          }
-          pendingToken.current = null;
         }
         setStep('discord');
       } else {
