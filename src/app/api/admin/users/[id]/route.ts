@@ -7,13 +7,24 @@ import {
   removeAllowedUser,
   setUserRole,
 } from '@/lib/allowlist';
+import { verifyDiscordId } from '@/lib/signed-id';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-async function requireAdmin(): Promise<string | Response> {
+async function requireAdmin(req: NextRequest): Promise<string | Response> {
+  const origin = req.headers.get('origin');
+  const host = req.headers.get('host');
+  if (origin && host) {
+    try {
+      const o = new URL(origin).host;
+      if (o !== host) return Response.json({ error: 'bad origin' }, { status: 403 });
+    } catch {
+      return Response.json({ error: 'bad origin' }, { status: 403 });
+    }
+  }
   const jar = await cookies();
-  const id = jar.get('sa_discord_id')?.value ?? null;
+  const id = verifyDiscordId(jar.get('sa_discord_id')?.value);
   if (!id) return Response.json({ error: 'not signed in' }, { status: 401 });
   if (!(await isAdmin(id))) {
     return Response.json({ error: 'admin only' }, { status: 403 });
@@ -22,10 +33,10 @@ async function requireAdmin(): Promise<string | Response> {
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   ctx: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  const guard = await requireAdmin();
+  const guard = await requireAdmin(req);
   if (guard instanceof Response) return guard;
   const { id } = await ctx.params;
   if (!isValidDiscordId(id)) {
@@ -43,7 +54,7 @@ export async function PATCH(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> },
 ): Promise<Response> {
-  const guard = await requireAdmin();
+  const guard = await requireAdmin(req);
   if (guard instanceof Response) return guard;
   const adminId = guard;
   const { id } = await ctx.params;

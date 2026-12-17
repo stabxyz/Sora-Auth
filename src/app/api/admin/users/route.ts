@@ -6,15 +6,28 @@ import {
   isValidDiscordId,
   listAllowedUsers,
 } from '@/lib/allowlist';
+import { verifyDiscordId } from '@/lib/signed-id';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const MAX_NOTE_LEN = 200;
 
-async function requireAdmin(): Promise<string | Response> {
+async function requireAdmin(req?: NextRequest): Promise<string | Response> {
+  if (req) {
+    const origin = req.headers.get('origin');
+    const host = req.headers.get('host');
+    if (origin && host) {
+      try {
+        const o = new URL(origin).host;
+        if (o !== host) return Response.json({ error: 'bad origin' }, { status: 403 });
+      } catch {
+        return Response.json({ error: 'bad origin' }, { status: 403 });
+      }
+    }
+  }
   const jar = await cookies();
-  const id = jar.get('sa_discord_id')?.value ?? null;
+  const id = verifyDiscordId(jar.get('sa_discord_id')?.value);
   if (!id) return Response.json({ error: 'not signed in' }, { status: 401 });
   if (!(await isAdmin(id))) {
     return Response.json({ error: 'admin only' }, { status: 403 });
@@ -40,7 +53,7 @@ export async function GET(): Promise<Response> {
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
-  const guard = await requireAdmin();
+  const guard = await requireAdmin(req);
   if (guard instanceof Response) return guard;
   const adminId = guard;
   const body = (await req.json().catch(() => ({}))) as {

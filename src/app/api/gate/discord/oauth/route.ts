@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { DiscordError, getClientId, oauthMe, userMe } from '@/lib/discord';
 import { checkLock, clientIp, recordFailure, recordSuccess } from '@/lib/rate-limit';
 import { isAllowedUser } from '@/lib/allowlist';
+import { signDiscordId } from '@/lib/signed-id';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -150,7 +151,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     path: '/',
     maxAge: 60 * 60 * 24 * 30,
   });
-  jar.set('sa_discord_id', user.id, {
+  jar.set('sa_discord_id', signDiscordId(user.id), {
     httpOnly: true,
     secure: true,
     sameSite: 'lax',
