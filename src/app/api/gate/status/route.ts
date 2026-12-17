@@ -7,7 +7,17 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 function publicOrigin(req: NextRequest): string {
-  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
+  const envUrl = process.env.PUBLIC_URL;
+  if (envUrl) {
+    try {
+      const u = new URL(envUrl);
+      return `${u.protocol}//${u.host}`;
+    } catch {
+      /* fall through to other sources */
+    }
+  }
+  const rwDomain = process.env.RAILWAY_PUBLIC_DOMAIN;
+  if (rwDomain) return `https://${rwDomain}`;
   const forwardedHost = req.headers.get('x-forwarded-host');
   const forwardedProto = req.headers.get('x-forwarded-proto') ?? 'https';
   const host = forwardedHost ?? req.headers.get('host');
@@ -27,15 +37,13 @@ export async function GET(req: NextRequest): Promise<Response> {
       const existing = jar.get('sa_oauth_state')?.value;
       const valid = typeof existing === 'string' && /^[0-9a-f]{32}$/i.test(existing);
       const state = valid ? existing : randomBytes(16).toString('hex');
-      if (!valid) {
-        jar.set('sa_oauth_state', state, {
-          httpOnly: true,
-          secure: true,
-          sameSite: 'lax',
-          path: '/',
-          maxAge: 60 * 10,
-        });
-      }
+      jar.set('sa_oauth_state', state, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 60 * 10,
+      });
       const origin = publicOrigin(req);
       const params = new URLSearchParams({
         response_type: 'token',

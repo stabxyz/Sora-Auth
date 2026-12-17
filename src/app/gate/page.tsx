@@ -7,6 +7,9 @@ type Step = 'loading' | 'password' | 'discord' | 'exchanging';
 function safeNext(raw: string | null): string {
   if (!raw) return '/';
   if (!raw.startsWith('/')) return '/';
+  // WHATWG URL parser STRIPS tab/LF/CR and ignores other C0 controls;
+  // reject anything that could normalize into a protocol-relative URL.
+  if (/[\x00-\x1f\x7f]/.test(raw)) return '/';
   if (raw.startsWith('//') || raw.startsWith('/\\')) return '/';
   return raw;
 }
@@ -78,6 +81,9 @@ function GateForm() {
   async function exchangeToken(): Promise<'ok' | 'need_password' | 'retry' | 'failed'> {
     const t = pendingToken.current;
     if (!t) return 'failed';
+    // Claim the token immediately so a concurrent re-invocation
+    // (StrictMode double-mount, bfcache restore) can't double-submit.
+    pendingToken.current = null;
     setStep('exchanging');
     let r: Response;
     try {
@@ -88,6 +94,7 @@ function GateForm() {
       });
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'network error');
+      pendingToken.current = t;
       return 'retry';
     }
     const j = (await r.json().catch(() => ({}))) as {
@@ -97,15 +104,19 @@ function GateForm() {
       user?: { id: string; username: string };
     };
     if (r.ok && j.ok) {
-      pendingToken.current = null;
       if (j.user) setDiscordIdentity(j.user.username);
       window.location.href = next;
       return 'ok';
     }
     setErr(j.error ?? 'discord sign-in rejected');
-    if (r.status === 403 && j.error === 'password step required') return 'need_password';
-    if (j.retryable || r.status === 429 || r.status === 502) return 'retry';
-    pendingToken.current = null;
+    if (r.status === 403 && j.error === 'password step required') {
+      pendingToken.current = t;
+      return 'need_password';
+    }
+    if (j.retryable || r.status === 429 || r.status === 502) {
+      pendingToken.current = t;
+      return 'retry';
+    }
     return 'failed';
   }
 

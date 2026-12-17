@@ -15,6 +15,7 @@ export const dynamic = 'force-dynamic';
 
 const RATE_KEY = (ip: string) => `oauth:${ip}`;
 const MAX_TOKEN_LEN = 256;
+const MAX_STATE_LEN = 64;
 
 function parseAllowList(raw: string | undefined): {
   configured: boolean;
@@ -26,6 +27,26 @@ function parseAllowList(raw: string | undefined): {
     .map((s) => s.trim())
     .filter(Boolean);
   return { configured: raw.trim().length > 0, ids };
+}
+
+function discordErrorResponse(e: unknown): Response {
+  if (e instanceof DiscordError) {
+    if (e.status === 429) {
+      const retry = Math.max(1, Math.ceil(e.retryAfterSec ?? 5));
+      return Response.json(
+        { error: 'discord is rate limiting — try again shortly', retryable: true },
+        { status: 429, headers: { 'retry-after': String(retry) } },
+      );
+    }
+    return Response.json(
+      { error: 'discord upstream error', retryable: true },
+      { status: 502 },
+    );
+  }
+  return Response.json(
+    { error: 'discord unreachable', retryable: true },
+    { status: 502 },
+  );
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
@@ -61,6 +82,15 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
 
+  const allowList = parseAllowList(process.env.DISCORD_ALLOWED_IDS);
+  if (allowList.configured && allowList.ids.length === 0) {
+    // Server misconfig (admin typo): fail-closed WITHOUT punishing the user's IP.
+    return Response.json(
+      { error: 'access allow list misconfigured — contact admin', retryable: false },
+      { status: 503 },
+    );
+  }
+
   const body = (await req.json().catch(() => ({}))) as {
     access_token?: unknown;
     state?: unknown;
@@ -75,65 +105,64 @@ export async function POST(req: NextRequest): Promise<Response> {
     recordFailure(RATE_KEY(ip), now);
     return Response.json({ error: 'missing or oversized access token' }, { status: 400 });
   }
+  if (!providedState || providedState.length > MAX_STATE_LEN) {
+    recordFailure(RATE_KEY(ip), now);
+    return Response.json({ error: 'oauth state missing or oversized' }, { status: 400 });
+  }
 
   const expectedState = jar.get('sa_oauth_state')?.value ?? '';
-  if (!expectedState || providedState.length !== expectedState.length) {
+  const providedBuf = Buffer.from(providedState, 'utf8');
+  const expectedBuf = Buffer.from(expectedState, 'utf8');
+  if (!expectedState || providedBuf.length !== expectedBuf.length) {
     recordFailure(RATE_KEY(ip), now);
     return Response.json({ error: 'oauth state mismatch — refresh the page' }, { status: 403 });
   }
-  const providedBuf = Buffer.from(providedState, 'utf8');
-  const expectedBuf = Buffer.from(expectedState, 'utf8');
   const { timingSafeEqual } = await import('node:crypto');
   if (!timingSafeEqual(providedBuf, expectedBuf)) {
     recordFailure(RATE_KEY(ip), now);
     return Response.json({ error: 'oauth state mismatch — refresh the page' }, { status: 403 });
   }
 
-  const allowList = parseAllowList(process.env.DISCORD_ALLOWED_IDS);
-  const needGuilds = allowList.ids.length === 0;
-
+  // Sequence: verify audience BEFORE paying the cost of the paginated userGuilds call
+  // (prevents attackers from draining the bot's Discord quota with mismatched-audience tokens).
   let user;
   let appInfo;
-  let uGuilds: Awaited<ReturnType<typeof userGuilds>> = [];
   try {
-    const [u, am, ug] = await Promise.all([
-      userMe(accessToken),
-      oauthMe(accessToken),
-      needGuilds ? userGuilds(accessToken) : Promise.resolve([] as Awaited<ReturnType<typeof userGuilds>>),
-    ]);
+    const [u, am] = await Promise.all([userMe(accessToken), oauthMe(accessToken)]);
     user = u;
     appInfo = am;
-    uGuilds = ug;
   } catch (e) {
-    if (e instanceof DiscordError) {
-      if (e.status === 401 || e.status === 403) {
-        recordFailure(RATE_KEY(ip), now);
-        return Response.json({ error: 'discord rejected the token' }, { status: 401 });
-      }
-      if (e.status === 429) {
-        const retry = Math.max(1, Math.ceil(e.retryAfterSec ?? 5));
-        return Response.json(
-          { error: 'discord is rate limiting — try again shortly', retryable: true },
-          { status: 429, headers: { 'retry-after': String(retry) } },
-        );
-      }
-      return Response.json(
-        { error: 'discord upstream error', retryable: true },
-        { status: 502 },
-      );
+    if (e instanceof DiscordError && (e.status === 401 || e.status === 403)) {
+      recordFailure(RATE_KEY(ip), now);
+      return Response.json({ error: 'discord rejected the token' }, { status: 401 });
     }
-    return Response.json(
-      { error: 'discord unreachable', retryable: true },
-      { status: 502 },
-    );
+    return discordErrorResponse(e);
   }
 
-  if (appInfo.application.id !== clientId) {
+  if (!appInfo || typeof appInfo !== 'object' || !appInfo.application || appInfo.application.id !== clientId) {
     recordFailure(RATE_KEY(ip), now);
     return Response.json(
       { error: 'token was not issued to this app' },
       { status: 401 },
     );
+  }
+  if (!user || typeof user !== 'object' || typeof user.id !== 'string') {
+    recordFailure(RATE_KEY(ip), now);
+    return Response.json({ error: 'discord returned malformed user' }, { status: 502 });
+  }
+
+  const needGuilds = allowList.ids.length === 0;
+  let uGuilds: Awaited<ReturnType<typeof userGuilds>> = [];
+  if (needGuilds) {
+    try {
+      uGuilds = await userGuilds(accessToken);
+    } catch (e) {
+      if (e instanceof DiscordError && (e.status === 401 || e.status === 403)) {
+        recordFailure(RATE_KEY(ip), now);
+        return Response.json({ error: 'discord rejected the token' }, { status: 401 });
+      }
+      return discordErrorResponse(e);
+    }
   }
 
   let allowed = false;
@@ -141,15 +170,20 @@ export async function POST(req: NextRequest): Promise<Response> {
   if (allowList.ids.length > 0) {
     allowed = allowList.ids.includes(user.id);
     if (!allowed) reason = 'user id not in allow list';
-  } else if (allowList.configured && allowList.ids.length === 0) {
-    reason = 'allow list misconfigured (empty after parse)';
   } else {
     try {
       const bg = await botGuilds(botToken);
       const bots = new Set(bg.map((g) => g.id));
       allowed = uGuilds.some((g) => bots.has(g.id));
       if (!allowed) reason = 'no shared server with the bot';
-    } catch {
+    } catch (e) {
+      if (e instanceof DiscordError && e.status === 429) {
+        const retry = Math.max(1, Math.ceil(e.retryAfterSec ?? 5));
+        return Response.json(
+          { error: 'discord rate limiting bot guild check', retryable: true },
+          { status: 429, headers: { 'retry-after': String(retry) } },
+        );
+      }
       return Response.json(
         { error: 'bot guild check failed', retryable: true },
         { status: 502 },

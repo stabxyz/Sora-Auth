@@ -52,11 +52,46 @@ export function recordSuccess(key: string): void {
   store.delete(key);
 }
 
+const MAX_STORE_ENTRIES = 10_000;
+
+function pruneIfNeeded(): void {
+  if (store.size <= MAX_STORE_ENTRIES) return;
+  const now = Date.now();
+  for (const [k, v] of store) {
+    if (now > v.firstFailureAt + WINDOW_MS && now > v.lockedUntil) {
+      store.delete(k);
+    }
+  }
+  if (store.size <= MAX_STORE_ENTRIES) return;
+  const over = store.size - MAX_STORE_ENTRIES;
+  let dropped = 0;
+  for (const k of store.keys()) {
+    if (dropped >= over) break;
+    store.delete(k);
+    dropped++;
+  }
+}
+
+export function recordFailureBounded(key: string, now: number): number {
+  pruneIfNeeded();
+  return recordFailure(key, now);
+}
+
 export function clientIp(req: {
   headers: { get: (name: string) => string | null };
 }): string {
   const xff = req.headers.get('x-forwarded-for');
-  if (xff) return xff.split(',')[0].trim();
+  if (xff) {
+    const parts = xff
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const hops = Number(process.env.TRUST_PROXY_HOPS ?? '1');
+    const n = Number.isFinite(hops) && hops >= 1 ? Math.floor(hops) : 1;
+    const idx = parts.length - n;
+    if (idx >= 0 && idx < parts.length) return parts[idx];
+    if (parts.length > 0) return parts[0];
+  }
   const real = req.headers.get('x-real-ip');
   if (real) return real.trim();
   return 'unknown';

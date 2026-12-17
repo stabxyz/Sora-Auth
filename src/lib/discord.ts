@@ -80,20 +80,24 @@ async function paginatedGuilds(auth: string): Promise<DiscordGuild[]> {
     if (after) qs.set('after', after);
     const r = await call(`/users/@me/guilds?${qs.toString()}`, auth);
     const raw = (await r.json()) as unknown;
-    if (!Array.isArray(raw)) return out;
-    const page: DiscordGuild[] = [];
+    if (!Array.isArray(raw)) {
+      throw new DiscordError(r.status, 'guilds endpoint returned non-array body');
+    }
+    let lastId: string | null = null;
     for (const g of raw) {
       if (
         g !== null &&
         typeof g === 'object' &&
         typeof (g as Record<string, unknown>).id === 'string'
       ) {
-        page.push(g as DiscordGuild);
+        const guild = g as DiscordGuild;
+        out.push(guild);
+        lastId = guild.id;
       }
     }
-    out.push(...page);
-    if (page.length < 200) break;
-    after = page[page.length - 1].id;
+    if (raw.length < 200) break;
+    if (!lastId) break;
+    after = lastId;
     if (out.length > 5000) break;
   }
   return out;
@@ -103,8 +107,35 @@ export async function userGuilds(accessToken: string): Promise<DiscordGuild[]> {
   return paginatedGuilds(`Bearer ${accessToken}`);
 }
 
+type BotGuildsEntry = { at: number; guilds: DiscordGuild[] };
+const botGlob = globalThis as unknown as {
+  __saBotGuildsCache?: Map<string, BotGuildsEntry>;
+  __saBotGuildsFlight?: Map<string, Promise<DiscordGuild[]>>;
+};
+if (!botGlob.__saBotGuildsCache) botGlob.__saBotGuildsCache = new Map();
+if (!botGlob.__saBotGuildsFlight) botGlob.__saBotGuildsFlight = new Map();
+const BOT_GUILDS_TTL_MS = 60_000;
+
 export async function botGuilds(botToken: string): Promise<DiscordGuild[]> {
-  return paginatedGuilds(`Bot ${botToken}`);
+  const cache = botGlob.__saBotGuildsCache!;
+  const flight = botGlob.__saBotGuildsFlight!;
+  const now = Date.now();
+  const cached = cache.get(botToken);
+  if (cached && now - cached.at < BOT_GUILDS_TTL_MS) return cached.guilds;
+  const inflight = flight.get(botToken);
+  if (inflight) return inflight;
+  const p = paginatedGuilds(`Bot ${botToken}`)
+    .then(
+      (guilds) => {
+        cache.set(botToken, { at: Date.now(), guilds });
+        return guilds;
+      },
+    )
+    .finally(() => {
+      flight.delete(botToken);
+    });
+  flight.set(botToken, p);
+  return p;
 }
 
 export function deriveClientIdFromBotToken(token: string): string | null {
