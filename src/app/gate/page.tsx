@@ -4,9 +4,16 @@ import { useSearchParams } from 'next/navigation';
 
 type Step = 'loading' | 'password' | 'discord' | 'exchanging';
 
+function safeNext(raw: string | null): string {
+  if (!raw) return '/';
+  if (!raw.startsWith('/')) return '/';
+  if (raw.startsWith('//') || raw.startsWith('/\\')) return '/';
+  return raw;
+}
+
 function GateForm() {
   const sp = useSearchParams();
-  const next = sp.get('next') ?? '/';
+  const next = safeNext(sp.get('next'));
   const [step, setStep] = useState<Step>('loading');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -25,12 +32,12 @@ function GateForm() {
     return r.json();
   }
 
-  async function exchangeToken(token: string): Promise<void> {
+  async function exchangeToken(token: string, state: string): Promise<void> {
     setStep('exchanging');
     const r = await fetch('/api/gate/discord/oauth', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ access_token: token }),
+      body: JSON.stringify({ access_token: token, state }),
     });
     const j = (await r.json().catch(() => ({}))) as {
       ok?: boolean;
@@ -41,16 +48,16 @@ function GateForm() {
       throw new Error(j.error ?? 'discord sign-in rejected');
     }
     if (j.user) setDiscordIdentity(j.user.username);
-    window.location.href = next.startsWith('/') ? next : '/';
+    window.location.href = next;
   }
 
   useEffect(() => {
     (async () => {
       const hash = typeof window !== 'undefined' ? window.location.hash : '';
-      const hashToken = (() => {
-        if (!hash.startsWith('#')) return null;
+      const { token: hashToken, state: hashState } = (() => {
+        if (!hash.startsWith('#')) return { token: null, state: null };
         const q = new URLSearchParams(hash.slice(1));
-        return q.get('access_token');
+        return { token: q.get('access_token'), state: q.get('state') };
       })();
 
       try {
@@ -61,7 +68,7 @@ function GateForm() {
           exchangedRef.current = true;
           window.history.replaceState({}, '', window.location.pathname + window.location.search);
           try {
-            await exchangeToken(hashToken);
+            await exchangeToken(hashToken, hashState ?? '');
             return;
           } catch (e) {
             setErr(e instanceof Error ? e.message : String(e));
@@ -71,7 +78,7 @@ function GateForm() {
         }
         if (s.passwordRequired) setStep('password');
         else if (s.discordRequired) setStep('discord');
-        else window.location.href = next.startsWith('/') ? next : '/';
+        else window.location.href = next;
       } catch (e) {
         setErr(e instanceof Error ? e.message : String(e));
         setStep('password');
@@ -97,8 +104,17 @@ function GateForm() {
       };
       if (!r.ok || !j.ok) throw new Error(j.error ?? 'wrong password');
       setPassword('');
-      if (j.next === 'discord') setStep('discord');
-      else window.location.href = next.startsWith('/') ? next : '/';
+      if (j.next === 'discord') {
+        try {
+          const s = await loadStatus();
+          setAuthorizeUrl(s.authorizeUrl);
+        } catch {
+          /* still show the step; retry handled by the user */
+        }
+        setStep('discord');
+      } else {
+        window.location.href = next;
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {

@@ -1,23 +1,43 @@
 import { NextRequest } from 'next/server';
+import { randomBytes } from 'node:crypto';
+import { cookies } from 'next/headers';
 import { getClientId } from '@/lib/discord';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export function GET(req: NextRequest): Response {
+function publicOrigin(req: NextRequest): string {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
+  const forwardedHost = req.headers.get('x-forwarded-host');
+  const forwardedProto = req.headers.get('x-forwarded-proto') ?? 'https';
+  const host = forwardedHost ?? req.headers.get('host');
+  if (host) return `${forwardedProto}://${host}`;
+  return req.nextUrl.origin;
+}
+
+export async function GET(req: NextRequest): Promise<Response> {
   const passwordRequired = Boolean(process.env.SITE_PASSWORD);
   const discordRequired = Boolean(process.env.DISCORD_BOT_TOKEN);
   let authorizeUrl: string | null = null;
   if (discordRequired) {
     const clientId = getClientId();
     if (clientId) {
-      const origin = req.nextUrl.origin;
+      const state = randomBytes(16).toString('hex');
+      const jar = await cookies();
+      jar.set('sa_oauth_state', state, {
+        httpOnly: true,
+        secure: true,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 60 * 10,
+      });
+      const origin = publicOrigin(req);
       const params = new URLSearchParams({
         response_type: 'token',
         client_id: clientId,
         redirect_uri: `${origin}/gate`,
         scope: 'identify guilds',
-        prompt: 'none',
+        state,
       });
       authorizeUrl = `https://discord.com/oauth2/authorize?${params.toString()}`;
     }

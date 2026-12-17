@@ -10,16 +10,24 @@ export async function POST(req: NextRequest): Promise<Response> {
   if (!botToken) {
     return Response.json({ error: 'discord gate not configured' }, { status: 500 });
   }
+  const jar = await cookies();
   const passwordRequired = Boolean(process.env.SITE_PASSWORD);
   if (passwordRequired) {
-    const jar = await cookies();
     if (jar.get('sa_gate_step1')?.value !== 'ok') {
       return Response.json({ error: 'password step required' }, { status: 403 });
     }
   }
 
-  const body = (await req.json().catch(() => ({}))) as { access_token?: string };
+  const body = (await req.json().catch(() => ({}))) as {
+    access_token?: string;
+    state?: string;
+  };
   const accessToken = String(body.access_token ?? '');
+  const providedState = String(body.state ?? '');
+  const expectedState = jar.get('sa_oauth_state')?.value ?? '';
+  if (!expectedState || !providedState || providedState !== expectedState) {
+    return Response.json({ error: 'oauth state mismatch — refresh the page' }, { status: 403 });
+  }
   if (!accessToken || accessToken.length > 256) {
     return Response.json({ error: 'missing access token' }, { status: 400 });
   }
@@ -57,10 +65,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   if (!allowed) {
+    jar.delete('sa_oauth_state');
     return Response.json({ error: reason || 'access denied' }, { status: 403 });
   }
 
-  const jar = await cookies();
   jar.set('sa_gate', 'ok', {
     httpOnly: true,
     secure: true,
@@ -69,6 +77,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     maxAge: 60 * 60 * 24 * 30,
   });
   jar.delete('sa_gate_step1');
+  jar.delete('sa_oauth_state');
   return Response.json({
     ok: true,
     user: { id: user.id, username: user.global_name ?? user.username },
