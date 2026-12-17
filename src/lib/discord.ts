@@ -1,7 +1,11 @@
 const API = 'https://discord.com/api/v10';
 
 export class DiscordError extends Error {
-  constructor(public status: number, public body: string) {
+  constructor(
+    public status: number,
+    public body: string,
+    public retryAfterSec?: number,
+  ) {
     super(`discord ${status}: ${body.slice(0, 200)}`);
   }
 }
@@ -18,11 +22,14 @@ export type DiscordGuild = {
   name: string;
 };
 
-async function call(
-  path: string,
-  auth: string,
-  init?: RequestInit,
-): Promise<Response> {
+export type DiscordOAuthMe = {
+  application: { id: string; name: string };
+  scopes: string[];
+  user?: DiscordUser;
+  expires: string;
+};
+
+async function call(path: string, auth: string, init?: RequestInit): Promise<Response> {
   const r = await fetch(`${API}${path}`, {
     ...init,
     headers: {
@@ -34,7 +41,23 @@ async function call(
   });
   if (!r.ok) {
     const text = await r.text().catch(() => '');
-    throw new DiscordError(r.status, text);
+    let retryAfterSec: number | undefined;
+    if (r.status === 429) {
+      const h = r.headers.get('retry-after');
+      if (h) {
+        const n = Number(h);
+        if (Number.isFinite(n)) retryAfterSec = n;
+      }
+      if (retryAfterSec === undefined) {
+        try {
+          const j = JSON.parse(text) as { retry_after?: number };
+          if (typeof j.retry_after === 'number') retryAfterSec = j.retry_after;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    throw new DiscordError(r.status, text, retryAfterSec);
   }
   return r;
 }
@@ -44,14 +67,44 @@ export async function userMe(accessToken: string): Promise<DiscordUser> {
   return (await r.json()) as DiscordUser;
 }
 
+export async function oauthMe(accessToken: string): Promise<DiscordOAuthMe> {
+  const r = await call('/oauth2/@me', `Bearer ${accessToken}`);
+  return (await r.json()) as DiscordOAuthMe;
+}
+
+async function paginatedGuilds(auth: string): Promise<DiscordGuild[]> {
+  const out: DiscordGuild[] = [];
+  let after: string | null = null;
+  for (let i = 0; i < 100; i++) {
+    const qs = new URLSearchParams({ limit: '200' });
+    if (after) qs.set('after', after);
+    const r = await call(`/users/@me/guilds?${qs.toString()}`, auth);
+    const raw = (await r.json()) as unknown;
+    if (!Array.isArray(raw)) return out;
+    const page: DiscordGuild[] = [];
+    for (const g of raw) {
+      if (
+        g !== null &&
+        typeof g === 'object' &&
+        typeof (g as Record<string, unknown>).id === 'string'
+      ) {
+        page.push(g as DiscordGuild);
+      }
+    }
+    out.push(...page);
+    if (page.length < 200) break;
+    after = page[page.length - 1].id;
+    if (out.length > 5000) break;
+  }
+  return out;
+}
+
 export async function userGuilds(accessToken: string): Promise<DiscordGuild[]> {
-  const r = await call('/users/@me/guilds', `Bearer ${accessToken}`);
-  return (await r.json()) as DiscordGuild[];
+  return paginatedGuilds(`Bearer ${accessToken}`);
 }
 
 export async function botGuilds(botToken: string): Promise<DiscordGuild[]> {
-  const r = await call('/users/@me/guilds', `Bot ${botToken}`);
-  return (await r.json()) as DiscordGuild[];
+  return paginatedGuilds(`Bot ${botToken}`);
 }
 
 export function deriveClientIdFromBotToken(token: string): string | null {

@@ -11,6 +11,27 @@ function safeNext(raw: string | null): string {
   return raw;
 }
 
+const bootstrap: { token: string | null; state: string | null } = (() => {
+  if (typeof window === 'undefined') return { token: null, state: null };
+  const hash = window.location.hash;
+  if (!hash.startsWith('#')) return { token: null, state: null };
+  const q = new URLSearchParams(hash.slice(1));
+  const token = q.get('access_token');
+  const state = q.get('state');
+  if (token) {
+    try {
+      window.history.replaceState(
+        {},
+        '',
+        window.location.pathname + window.location.search,
+      );
+    } catch {
+      /* ignore */
+    }
+  }
+  return { token, state };
+})();
+
 function GateForm() {
   const sp = useSearchParams();
   const next = safeNext(sp.get('next'));
@@ -20,7 +41,9 @@ function GateForm() {
   const [err, setErr] = useState<string | null>(null);
   const [authorizeUrl, setAuthorizeUrl] = useState<string | null>(null);
   const [discordIdentity, setDiscordIdentity] = useState<string | null>(null);
-  const exchangedRef = useRef(false);
+  const pendingToken = useRef<{ token: string; state: string } | null>(
+    bootstrap.token ? { token: bootstrap.token, state: bootstrap.state ?? '' } : null,
+  );
 
   async function loadStatus(): Promise<{
     passwordRequired: boolean;
@@ -32,49 +55,59 @@ function GateForm() {
     return r.json();
   }
 
-  async function exchangeToken(token: string, state: string): Promise<void> {
+  async function exchangeToken(): Promise<'ok' | 'need_password' | 'retry' | 'failed'> {
+    const t = pendingToken.current;
+    if (!t) return 'failed';
     setStep('exchanging');
-    const r = await fetch('/api/gate/discord/oauth', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ access_token: token, state }),
-    });
+    let r: Response;
+    try {
+      r = await fetch('/api/gate/discord/oauth', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ access_token: t.token, state: t.state }),
+      });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'network error');
+      return 'retry';
+    }
     const j = (await r.json().catch(() => ({}))) as {
       ok?: boolean;
       error?: string;
+      retryable?: boolean;
       user?: { id: string; username: string };
     };
-    if (!r.ok || !j.ok) {
-      throw new Error(j.error ?? 'discord sign-in rejected');
+    if (r.ok && j.ok) {
+      pendingToken.current = null;
+      if (j.user) setDiscordIdentity(j.user.username);
+      window.location.href = next;
+      return 'ok';
     }
-    if (j.user) setDiscordIdentity(j.user.username);
-    window.location.href = next;
+    setErr(j.error ?? 'discord sign-in rejected');
+    if (r.status === 403 && j.error === 'password step required') return 'need_password';
+    if (j.retryable || r.status === 429 || r.status === 502) return 'retry';
+    pendingToken.current = null;
+    return 'failed';
   }
 
   useEffect(() => {
     (async () => {
-      const hash = typeof window !== 'undefined' ? window.location.hash : '';
-      const { token: hashToken, state: hashState } = (() => {
-        if (!hash.startsWith('#')) return { token: null, state: null };
-        const q = new URLSearchParams(hash.slice(1));
-        return { token: q.get('access_token'), state: q.get('state') };
-      })();
-
       try {
         const s = await loadStatus();
         setAuthorizeUrl(s.authorizeUrl);
 
-        if (hashToken && !exchangedRef.current) {
-          exchangedRef.current = true;
-          window.history.replaceState({}, '', window.location.pathname + window.location.search);
-          try {
-            await exchangeToken(hashToken, hashState ?? '');
-            return;
-          } catch (e) {
-            setErr(e instanceof Error ? e.message : String(e));
-            setStep(s.passwordRequired ? 'password' : 'discord');
+        if (pendingToken.current) {
+          const outcome = await exchangeToken();
+          if (outcome === 'ok') return;
+          if (outcome === 'need_password') {
+            setStep('password');
             return;
           }
+          if (outcome === 'retry') {
+            setStep('discord');
+            return;
+          }
+          setStep(s.passwordRequired ? 'password' : 'discord');
+          return;
         }
         if (s.passwordRequired) setStep('password');
         else if (s.discordRequired) setStep('discord');
@@ -109,7 +142,16 @@ function GateForm() {
           const s = await loadStatus();
           setAuthorizeUrl(s.authorizeUrl);
         } catch {
-          /* still show the step; retry handled by the user */
+          /* leave existing URL */
+        }
+        if (pendingToken.current) {
+          const outcome = await exchangeToken();
+          if (outcome === 'ok') return;
+          if (outcome === 'retry') {
+            setStep('discord');
+            return;
+          }
+          pendingToken.current = null;
         }
         setStep('discord');
       } else {

@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-const PASS_PREFIXES = ['/gate', '/api/gate', '/api/health', '/_next', '/favicon'];
+const PASS_PATHS = new Set([
+  '/robots.txt',
+  '/sitemap.xml',
+  '/manifest.webmanifest',
+  '/apple-touch-icon.png',
+  '/apple-touch-icon-precomposed.png',
+]);
+const PASS_PREFIXES = ['/gate', '/api/gate', '/api/health', '/_next'];
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  if (PASS_PATHS.has(pathname)) return NextResponse.next();
+  if (pathname.startsWith('/favicon')) return NextResponse.next();
   if (PASS_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + '/'))) {
     return NextResponse.next();
   }
