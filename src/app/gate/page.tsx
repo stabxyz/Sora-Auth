@@ -2,57 +2,83 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 
-type Step = 'password' | 'discord-id' | 'discord-code' | 'done';
+type Step = 'loading' | 'password' | 'discord' | 'exchanging';
 
 function GateForm() {
   const sp = useSearchParams();
   const next = sp.get('next') ?? '/';
-  const [step, setStep] = useState<Step>('loading' as unknown as Step);
+  const [step, setStep] = useState<Step>('loading');
   const [password, setPassword] = useState('');
-  const [userId, setUserId] = useState('');
-  const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [resendInMs, setResendInMs] = useState(0);
-  const resendTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [authorizeUrl, setAuthorizeUrl] = useState<string | null>(null);
+  const [discordIdentity, setDiscordIdentity] = useState<string | null>(null);
+  const exchangedRef = useRef(false);
+
+  async function loadStatus(): Promise<{
+    passwordRequired: boolean;
+    discordRequired: boolean;
+    authorizeUrl: string | null;
+  }> {
+    const r = await fetch('/api/gate/status', { cache: 'no-store' });
+    if (!r.ok) throw new Error('could not read gate status');
+    return r.json();
+  }
+
+  async function exchangeToken(token: string): Promise<void> {
+    setStep('exchanging');
+    const r = await fetch('/api/gate/discord/oauth', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ access_token: token }),
+    });
+    const j = (await r.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      user?: { id: string; username: string };
+    };
+    if (!r.ok || !j.ok) {
+      throw new Error(j.error ?? 'discord sign-in rejected');
+    }
+    if (j.user) setDiscordIdentity(j.user.username);
+    window.location.href = next.startsWith('/') ? next : '/';
+  }
 
   useEffect(() => {
     (async () => {
+      const hash = typeof window !== 'undefined' ? window.location.hash : '';
+      const hashToken = (() => {
+        if (!hash.startsWith('#')) return null;
+        const q = new URLSearchParams(hash.slice(1));
+        return q.get('access_token');
+      })();
+
       try {
-        const r = await fetch('/api/gate/status', { cache: 'no-store' });
-        if (r.ok) {
-          const j = (await r.json()) as { passwordRequired: boolean; discordRequired: boolean };
-          if (j.passwordRequired) setStep('password');
-          else if (j.discordRequired) setStep('discord-id');
-          else setStep('done');
-        } else {
-          setStep('password');
+        const s = await loadStatus();
+        setAuthorizeUrl(s.authorizeUrl);
+
+        if (hashToken && !exchangedRef.current) {
+          exchangedRef.current = true;
+          window.history.replaceState({}, '', window.location.pathname + window.location.search);
+          try {
+            await exchangeToken(hashToken);
+            return;
+          } catch (e) {
+            setErr(e instanceof Error ? e.message : String(e));
+            setStep(s.passwordRequired ? 'password' : 'discord');
+            return;
+          }
         }
-      } catch {
+        if (s.passwordRequired) setStep('password');
+        else if (s.discordRequired) setStep('discord');
+        else window.location.href = next.startsWith('/') ? next : '/';
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : String(e));
         setStep('password');
       }
     })();
-  }, []);
 
-  useEffect(() => {
-    return () => {
-      if (resendTimerRef.current) clearInterval(resendTimerRef.current);
-    };
   }, []);
-
-  function startResendCountdown(seconds: number) {
-    const until = Date.now() + seconds * 1000;
-    setResendInMs(seconds * 1000);
-    if (resendTimerRef.current) clearInterval(resendTimerRef.current);
-    resendTimerRef.current = setInterval(() => {
-      const left = until - Date.now();
-      if (left <= 0) {
-        if (resendTimerRef.current) clearInterval(resendTimerRef.current);
-        setResendInMs(0);
-      } else setResendInMs(left);
-    }, 500);
-  }
 
   async function submitPassword(e: React.FormEvent) {
     e.preventDefault();
@@ -71,7 +97,7 @@ function GateForm() {
       };
       if (!r.ok || !j.ok) throw new Error(j.error ?? 'wrong password');
       setPassword('');
-      if (j.next === 'discord') setStep('discord-id');
+      if (j.next === 'discord') setStep('discord');
       else window.location.href = next.startsWith('/') ? next : '/';
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -80,68 +106,23 @@ function GateForm() {
     }
   }
 
-  async function sendCode(e?: React.FormEvent) {
-    e?.preventDefault();
-    setBusy(true);
-    setErr(null);
-    try {
-      const r = await fetch('/api/gate/discord/send', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ userId: userId.trim() }),
-      });
-      const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-      if (!r.ok || !j.ok) throw new Error(j.error ?? 'could not send code');
-      setNotice('code sent — check your Discord DMs from the Sora bot');
-      setStep('discord-code');
-      startResendCountdown(30);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function verifyCode(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setErr(null);
-    try {
-      const r = await fetch('/api/gate/discord/verify', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ userId: userId.trim(), code: code.replace(/\s+/g, '') }),
-      });
-      const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-      if (!r.ok || !j.ok) throw new Error(j.error ?? 'wrong code');
-      window.location.href = next.startsWith('/') ? next : '/';
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-      setBusy(false);
-    }
-  }
-
-  const title = 'Sora Auth';
-
-  if ((step as string) === 'loading') {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-ink-400 text-sm">
-        …
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen flex items-center justify-center p-6">
       <div className="card w-full max-w-sm p-8">
         <div className="mb-5 flex items-center justify-between">
-          <h1 className="text-xl font-semibold">{title}</h1>
+          <h1 className="text-xl font-semibold">Sora Auth</h1>
           <span className="text-xs text-ink-400">
-            {step === 'password' ? 'step 1 / 2' : step === 'discord-id' ? 'step 2 / 2' : 'verify'}
+            {step === 'password'
+              ? 'step 1 / 2'
+              : step === 'discord' || step === 'exchanging'
+              ? 'step 2 / 2'
+              : ''}
           </span>
         </div>
 
-        {step === 'password' ? (
+        {step === 'loading' ? (
+          <div className="py-8 text-center text-sm text-ink-400">…</div>
+        ) : step === 'password' ? (
           <form onSubmit={submitPassword} className="space-y-3">
             <label className="block text-xs text-ink-400">access password</label>
             <input
@@ -158,73 +139,37 @@ function GateForm() {
               {busy ? '…' : 'continue'}
             </button>
           </form>
-        ) : step === 'discord-id' ? (
-          <form onSubmit={sendCode} className="space-y-3">
-            <label className="block text-xs text-ink-400">your discord user id</label>
-            <input
-              className="input code-font"
-              inputMode="numeric"
-              pattern="\d*"
-              value={userId}
-              onChange={(e) => setUserId(e.target.value.replace(/\D/g, ''))}
-              autoFocus
-              placeholder="e.g. 158311538467904718"
-              required
-            />
-            <p className="text-[11px] text-ink-400">
-              in discord: user settings → advanced → enable developer mode, then right-click
-              your name and copy user id. the bot will DM you a 6-digit code.
+        ) : step === 'exchanging' ? (
+          <div className="py-6 text-center">
+            <div className="text-sm text-ink-300 mb-2">signing you in with discord…</div>
+            {discordIdentity ? (
+              <div className="text-xs text-ink-400">hello, {discordIdentity}</div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <p className="text-sm text-ink-300">
+              sign in with your discord account. you must share at least one server with the
+              sora auth bot.
             </p>
             {err ? <div className="text-sm text-accent-400">{err}</div> : null}
-            <button type="submit" className="btn btn-primary w-full" disabled={busy || !userId}>
-              {busy ? '…' : 'send me a code'}
-            </button>
-          </form>
-        ) : (
-          <form onSubmit={verifyCode} className="space-y-3">
-            {notice ? <div className="text-xs text-ink-300">{notice}</div> : null}
-            <label className="block text-xs text-ink-400">6-digit code from your DMs</label>
-            <input
-              className="input code-font tracking-widest text-center text-xl"
-              inputMode="numeric"
-              pattern="\d{6}"
-              maxLength={6}
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              autoFocus
-              required
-            />
-            {err ? <div className="text-sm text-accent-400">{err}</div> : null}
-            <button
-              type="submit"
-              className="btn btn-primary w-full"
-              disabled={busy || code.length !== 6}
-            >
-              {busy ? '…' : 'unlock'}
-            </button>
-            <div className="flex items-center justify-between text-[11px] text-ink-400">
-              <button
-                type="button"
-                onClick={() => {
-                  setStep('discord-id');
-                  setCode('');
-                  setErr(null);
-                  setNotice(null);
-                }}
-                className="hover:text-ink-200"
+            {authorizeUrl ? (
+              <a
+                href={authorizeUrl}
+                className="btn btn-primary w-full flex items-center justify-center gap-2"
               >
-                ← change user id
-              </button>
-              <button
-                type="button"
-                disabled={resendInMs > 0 || busy}
-                onClick={() => sendCode()}
-                className="hover:text-ink-200 disabled:opacity-40"
-              >
-                {resendInMs > 0 ? `resend in ${Math.ceil(resendInMs / 1000)}s` : 'resend code'}
-              </button>
-            </div>
-          </form>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                  <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.009c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z" />
+                </svg>
+                continue with discord
+              </a>
+            ) : (
+              <div className="text-sm text-accent-400">
+                discord client id not configured — set DISCORD_CLIENT_ID (or make sure
+                DISCORD_BOT_TOKEN is set).
+              </div>
+            )}
+          </div>
         )}
       </div>
     </div>
