@@ -3,13 +3,21 @@ import { prisma } from '@/lib/db';
 const SEED_ADMINS = ['566968627488620582', '679574739370770456'];
 const SEED_MEMBERS = ['258113762903457793', '522363712414416896', '329150543794536449'];
 
+export type Role = 'admin' | 'member';
+
 export type AllowedUserRow = {
   id: string;
   note: string | null;
   addedBy: string | null;
-  role: 'admin' | 'member';
+  role: Role;
   addedAt: Date;
 };
+
+export class AdminFloorError extends Error {
+  constructor(public readonly reason: string) {
+    super(reason);
+  }
+}
 
 export function isValidDiscordId(id: string): boolean {
   return /^\d{17,20}$/.test(id);
@@ -41,7 +49,6 @@ async function ensureSeeded(): Promise<void> {
       ];
       await prisma.allowedDiscordUser.createMany({ data: rows, skipDuplicates: true });
     } catch (e) {
-      // Retry on next call if seeding failed (don't cache the failure).
       seedPromise = null;
       throw e;
     }
@@ -65,6 +72,15 @@ function normalizeRow(r: {
   };
 }
 
+type Tx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+async function assertAdminFloor(tx: Tx): Promise<void> {
+  const admins = await tx.allowedDiscordUser.count({ where: { role: 'admin' } });
+  if (admins < 1) {
+    throw new AdminFloorError('operation would leave zero admins');
+  }
+}
+
 export async function listAllowedUsers(): Promise<AllowedUserRow[]> {
   await ensureSeeded();
   const rows = await prisma.allowedDiscordUser.findMany({
@@ -73,53 +89,100 @@ export async function listAllowedUsers(): Promise<AllowedUserRow[]> {
   return rows.map(normalizeRow);
 }
 
-export async function isAllowedUser(id: string): Promise<boolean> {
-  if (!isValidDiscordId(id)) return false;
+export async function getAllowedUser(id: string): Promise<AllowedUserRow | null> {
+  if (!isValidDiscordId(id)) return null;
   await ensureSeeded();
   const row = await prisma.allowedDiscordUser.findUnique({ where: { id } });
-  return Boolean(row);
+  return row ? normalizeRow(row) : null;
+}
+
+export async function isAllowedUser(id: string): Promise<boolean> {
+  return (await getAllowedUser(id)) !== null;
 }
 
 export async function isAdmin(id: string | null | undefined): Promise<boolean> {
   if (!id || !isValidDiscordId(id)) return false;
-  await ensureSeeded();
-  const row = await prisma.allowedDiscordUser.findUnique({ where: { id } });
+  const row = await getAllowedUser(id);
   return row?.role === 'admin';
 }
 
+/**
+ * Create a new allowlist entry.
+ * - If the id already exists, update ONLY the note; role is NOT changed by POST.
+ *   (Role changes go through setUserRole / the PATCH endpoint.)
+ * - Transactional admin-floor check prevents concurrent paths to zero admins.
+ */
 export async function addAllowedUser(
   id: string,
   addedBy: string,
   note: string | null,
-  role: 'admin' | 'member',
-): Promise<AllowedUserRow> {
+  role: Role,
+): Promise<{ row: AllowedUserRow; created: boolean }> {
   await ensureSeeded();
-  const row = await prisma.allowedDiscordUser.upsert({
-    where: { id },
-    create: { id, addedBy, note, role },
-    update: { note: note ?? undefined, role },
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.allowedDiscordUser.findUnique({ where: { id } });
+    if (existing) {
+      const updated = await tx.allowedDiscordUser.update({
+        where: { id },
+        data: { note: note ?? undefined },
+      });
+      await assertAdminFloor(tx);
+      return { row: normalizeRow(updated), created: false };
+    }
+    const row = await tx.allowedDiscordUser.create({
+      data: { id, addedBy, note, role },
+    });
+    await assertAdminFloor(tx);
+    return { row: normalizeRow(row), created: true };
   });
-  return normalizeRow(row);
 }
 
-export async function setUserRole(
-  id: string,
-  role: 'admin' | 'member',
-): Promise<AllowedUserRow | null> {
+/**
+ * Change the role of an existing user.
+ * - Returns null if the user does not exist.
+ * - Throws AdminFloorError if the change would leave zero admins.
+ */
+export async function setUserRole(id: string, role: Role): Promise<AllowedUserRow | null> {
   await ensureSeeded();
-  const existing = await prisma.allowedDiscordUser.findUnique({ where: { id } });
-  if (!existing) return null;
-  const row = await prisma.allowedDiscordUser.update({ where: { id }, data: { role } });
-  return normalizeRow(row);
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const existing = await tx.allowedDiscordUser.findUnique({ where: { id } });
+      if (!existing) return null;
+      const row = await tx.allowedDiscordUser.update({
+        where: { id },
+        data: { role },
+      });
+      await assertAdminFloor(tx);
+      return normalizeRow(row);
+    });
+  } catch (e) {
+    if (e instanceof AdminFloorError) throw e;
+    // Prisma P2025 can race if another writer deleted the row between
+    // findUnique and update.
+    const code = (e as { code?: string })?.code;
+    if (code === 'P2025') return null;
+    throw e;
+  }
 }
 
+/**
+ * Remove a user.
+ * - Returns false if not found.
+ * - Throws AdminFloorError if the removal would leave zero admins.
+ */
 export async function removeAllowedUser(id: string): Promise<boolean> {
   await ensureSeeded();
   try {
-    await prisma.allowedDiscordUser.delete({ where: { id } });
+    await prisma.$transaction(async (tx) => {
+      await tx.allowedDiscordUser.delete({ where: { id } });
+      await assertAdminFloor(tx);
+    });
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    if (e instanceof AdminFloorError) throw e;
+    const code = (e as { code?: string })?.code;
+    if (code === 'P2025') return false;
+    throw e;
   }
 }
 

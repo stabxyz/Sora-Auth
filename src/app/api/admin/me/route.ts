@@ -1,5 +1,5 @@
 import { cookies } from 'next/headers';
-import { isAdmin, isAllowedUser } from '@/lib/allowlist';
+import { getAllowedUser } from '@/lib/allowlist';
 import { verifyDiscordId } from '@/lib/signed-id';
 
 export const runtime = 'nodejs';
@@ -9,6 +9,10 @@ export async function GET(): Promise<Response> {
   const jar = await cookies();
   const id = verifyDiscordId(jar.get('sa_discord_id')?.value);
   if (!id) return Response.json({ discordId: null, allowed: false, admin: false });
-  const [allowed, admin] = await Promise.all([isAllowedUser(id), isAdmin(id)]);
-  return Response.json({ discordId: id, allowed, admin });
+  const row = await getAllowedUser(id);
+  return Response.json({
+    discordId: id,
+    allowed: Boolean(row),
+    admin: row?.role === 'admin',
+  });
 }

@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { cookies } from 'next/headers';
 import {
   addAllowedUser,
+  AdminFloorError,
   isAdmin,
   isValidDiscordId,
   listAllowedUsers,
@@ -13,18 +14,28 @@ export const dynamic = 'force-dynamic';
 
 const MAX_NOTE_LEN = 200;
 
-async function requireAdmin(req?: NextRequest): Promise<string | Response> {
-  if (req) {
-    const origin = req.headers.get('origin');
-    const host = req.headers.get('host');
-    if (origin && host) {
-      try {
-        const o = new URL(origin).host;
-        if (o !== host) return Response.json({ error: 'bad origin' }, { status: 403 });
-      } catch {
-        return Response.json({ error: 'bad origin' }, { status: 403 });
-      }
-    }
+function checkOrigin(req: NextRequest): Response | null {
+  const host = req.headers.get('host');
+  const origin = req.headers.get('origin');
+  // Browser mutating requests reliably carry Origin. If it is missing on a
+  // mutation, refuse — same-site browser CSRF is already blocked by
+  // sameSite=lax, this closes the non-browser cookie-replay surface.
+  if (!origin || !host) {
+    return Response.json({ error: 'bad origin' }, { status: 403 });
+  }
+  try {
+    const o = new URL(origin).host;
+    if (o !== host) return Response.json({ error: 'bad origin' }, { status: 403 });
+  } catch {
+    return Response.json({ error: 'bad origin' }, { status: 403 });
+  }
+  return null;
+}
+
+async function requireAdmin(req: NextRequest, mutating: boolean): Promise<string | Response> {
+  if (mutating) {
+    const bad = checkOrigin(req);
+    if (bad) return bad;
   }
   const jar = await cookies();
   const id = verifyDiscordId(jar.get('sa_discord_id')?.value);
@@ -45,15 +56,15 @@ function serializeRow(r: Awaited<ReturnType<typeof listAllowedUsers>>[number]) {
   };
 }
 
-export async function GET(): Promise<Response> {
-  const guard = await requireAdmin();
+export async function GET(req: NextRequest): Promise<Response> {
+  const guard = await requireAdmin(req, false);
   if (guard instanceof Response) return guard;
   const rows = await listAllowedUsers();
   return Response.json({ users: rows.map(serializeRow) });
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
-  const guard = await requireAdmin(req);
+  const guard = await requireAdmin(req, true);
   if (guard instanceof Response) return guard;
   const adminId = guard;
   const body = (await req.json().catch(() => ({}))) as {
@@ -74,6 +85,13 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   const note = noteRaw.length === 0 ? null : noteRaw;
   const role: 'admin' | 'member' = body.role === 'admin' ? 'admin' : 'member';
-  const row = await addAllowedUser(id, adminId, note, role);
-  return Response.json({ user: serializeRow(row) });
+  try {
+    const result = await addAllowedUser(id, adminId, note, role);
+    return Response.json({ user: serializeRow(result.row), created: result.created });
+  } catch (e) {
+    if (e instanceof AdminFloorError) {
+      return Response.json({ error: e.reason }, { status: 400 });
+    }
+    throw e;
+  }
 }

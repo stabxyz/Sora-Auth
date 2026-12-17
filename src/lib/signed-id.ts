@@ -1,6 +1,9 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
-const g = globalThis as unknown as { __saSessionSecret?: Buffer };
+const g = globalThis as unknown as {
+  __saSessionSecret?: Buffer;
+  __saSessionSecretWarned?: boolean;
+};
 
 function getSecret(): Buffer {
   const envSecret = process.env.SESSION_SECRET;
@@ -11,8 +14,20 @@ function getSecret(): Buffer {
     return Buffer.from(envSecret, 'utf8');
   }
   // No secret set: derive a per-process random one so the deployment still
-  // works without configuration. All signed cookies invalidate on restart.
-  if (!g.__saSessionSecret) g.__saSessionSecret = randomBytes(32);
+  // works without configuration. Caveat: with >1 replica, each pod signs
+  // with a different secret and cookies bounce between pods. Log it once.
+  if (!g.__saSessionSecret) {
+    g.__saSessionSecret = randomBytes(32);
+    if (!g.__saSessionSecretWarned) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        '[signed-id] SESSION_SECRET is not set — using a per-process ephemeral secret. ' +
+          'Set SESSION_SECRET (>=32 chars) on the deployment to make signed cookies ' +
+          'survive restarts and work across replicas.',
+      );
+      g.__saSessionSecretWarned = true;
+    }
+  }
   return g.__saSessionSecret;
 }
 
