@@ -1,0 +1,47 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id          String    @id @default(cuid())
+  email       String    @unique
+  authHashB64 String
+  authSaltB64 String
+  encSaltB64  String
+  createdAt   DateTime  @default(now())
+  accounts    Account[]
+  sessions    Session[]
+}
+
+model Account {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label      String
+  issuer     String    @default("Riot")
+  cipherB64  String
+  ivB64      String
+  pinned     Boolean   @default(false)
+  position   Int
+  deletedAt  DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([userId, deletedAt])
+  @@index([userId, pinned, position])
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([expiresAt])
+}

@@ -1,0 +1,142 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background: #0a0a0a;
+  color: #e9e9e9;
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    'Helvetica Neue',
+    Arial,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: #e34b4b55;
+}
+
+.code-font {
+  font-family:
+    'SF Mono',
+    ui-monospace,
+    Menlo,
+    Consolas,
+    monospace;
+  font-feature-settings: 'tnum' 1;
+}
+
+.ring-track {
+  stroke: #262626;
+}
+
+.ring-fill {
+  stroke: #ffffff;
+  transition: stroke-dashoffset 0.9s linear;
+}
+
+.ring-warn .ring-fill {
+  stroke: #e34b4b;
+}
+
+.row-hover:hover {
+  background: #141414;
+}
+
+.btn {
+  border: 1px solid #222;
+  background: #161616;
+  color: #e9e9e9;
+  padding: 0.5rem 0.9rem;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  transition: background 0.1s;
+}
+.btn:hover {
+  background: #1d1d1d;
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-primary {
+  background: #e34b4b;
+  border-color: #e34b4b;
+  color: #fff;
+}
+.btn-primary:hover {
+  background: #d14141;
+}
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: #b5b5b5;
+}
+.btn-ghost:hover {
+  background: #141414;
+  color: #e9e9e9;
+}
+
+.input {
+  background: #0f0f0f;
+  border: 1px solid #222;
+  color: #e9e9e9;
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.5rem;
+  font-size: 0.9rem;
+  width: 100%;
+  outline: none;
+}
+.input:focus {
+  border-color: #3a3a3a;
+}
+
+.card {
+  background: #121212;
+  border: 1px solid #1f1f1f;
+  border-radius: 0.75rem;
+}
+
+.divide-line > * + * {
+  border-top: 1px solid #1a1a1a;
+}
+
+.toast {
+  animation: toast-in 0.18s ease-out;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.drag-grip {
+  cursor: grab;
+  color: #555;
+}
+.drag-grip:active {
+  cursor: grabbing;
+}
+
+.row-dragging {
+  opacity: 0.55;
+}
