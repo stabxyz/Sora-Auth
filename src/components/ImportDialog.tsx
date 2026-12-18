@@ -33,7 +33,8 @@ export default function ImportDialog({
     try {
       const text = await f.text();
       const j = JSON.parse(text);
-      if (!j.encSaltB64 || !Array.isArray(j.accounts)) throw new Error('not a backup file');
+      if (!j.encSaltB64 || !Array.isArray(j.accounts))
+        throw new Error('not a backup file');
       setBackup({ encSaltB64: j.encSaltB64, accounts: j.accounts });
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -78,43 +79,78 @@ export default function ImportDialog({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-40 p-4">
-      <div className="card w-full max-w-md p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold">import backup</h2>
-          <button className="btn-ghost btn text-sm" onClick={onClose}>
+    <div className="fixed inset-0 modal-backdrop flex items-center justify-center z-40 p-4">
+      <div className="card modal-enter w-full max-w-md p-6">
+        <div className="flex items-center justify-between mb-5">
+          <h2 className="text-lg font-semibold tracking-tight">import backup</h2>
+          <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="close">
             ✕
           </button>
         </div>
         {!backup ? (
-          <>
-            <p className="text-sm text-ink-400 mb-3">
-              pick a backup JSON exported from this app (or another instance of it).
+          <div className="space-y-4">
+            <p className="text-sm text-ink-3 leading-relaxed">
+              pick a backup JSON exported from this app, or another instance of the
+              upstream zero-knowledge build.
             </p>
-            <input
-              type="file"
-              accept="application/json"
-              className="input"
-              onChange={(e) => onFile(e.target.files?.[0] ?? null)}
-            />
-          </>
+            <label
+              className="block border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-colors"
+              style={{
+                borderColor: 'var(--border)',
+                background: 'rgba(0,0,0,0.15)',
+              }}
+            >
+              <input
+                type="file"
+                accept="application/json"
+                className="hidden"
+                onChange={(e) => onFile(e.target.files?.[0] ?? null)}
+              />
+              <div className="text-sm text-ink-2 mb-1">drop or click to select backup</div>
+              <div className="text-xs text-ink-4">JSON file</div>
+            </label>
+          </div>
         ) : (
-          <>
-            <p className="text-sm text-ink-400 mb-3">
-              {backup.accounts.length} account(s) in file. enter the{' '}
-              <strong>vault password used at export time</strong> to unlock them.
-            </p>
-            <input
-              className="input"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="source vault password"
-            />
-          </>
+          <div className="space-y-4">
+            <div
+              className="text-xs px-3 py-2 rounded-lg"
+              style={{
+                color: 'var(--ink-2)',
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <strong className="text-ink-1">{backup.accounts.length}</strong> account
+              {backup.accounts.length === 1 ? '' : 's'} in file
+            </div>
+            <div>
+              <label className="block text-xs text-ink-3 mb-1.5 uppercase tracking-wider">
+                source vault password
+              </label>
+              <input
+                className="input"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="password used when exporting"
+                autoFocus
+              />
+            </div>
+          </div>
         )}
-        {err ? <div className="mt-3 text-sm text-accent-400">{err}</div> : null}
-        <div className="mt-5 flex gap-2 justify-end">
+        {err ? (
+          <div
+            className="mt-4 text-sm px-3 py-2 rounded-lg"
+            style={{
+              color: 'var(--accent-soft)',
+              background: 'rgba(255, 79, 79, 0.08)',
+              border: '1px solid rgba(255, 79, 79, 0.25)',
+            }}
+          >
+            {err}
+          </div>
+        ) : null}
+        <div className="mt-6 flex gap-2 justify-end">
           <button className="btn btn-ghost" onClick={onClose} disabled={busy}>
             cancel
           </button>
@@ -123,7 +159,7 @@ export default function ImportDialog({
             onClick={doImport}
             disabled={busy || !backup || !password}
           >
-            {busy ? 'importing…' : 'import'}
+            {busy ? <span className="spinner" /> : 'import'}
           </button>
         </div>
       </div>

@@ -76,23 +76,40 @@ export default function AddAccountDialog({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-40 p-4">
-      <div className="card w-full max-w-md p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold">add account</h2>
-          <button className="btn-ghost btn text-sm" onClick={onClose}>
+    <div className="fixed inset-0 modal-backdrop flex items-center justify-center z-40 p-4">
+      <div className="card modal-enter w-full max-w-md p-6">
+        <div className="flex items-center justify-between mb-5">
+          <h2 className="text-lg font-semibold tracking-tight">add account</h2>
+          <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="close">
             ✕
           </button>
         </div>
-        <div className="flex gap-1 mb-4 text-sm">
+
+        <div
+          className="flex p-1 mb-5 text-sm rounded-xl gap-1"
+          style={{
+            background: 'rgba(0,0,0,0.2)',
+            border: '1px solid var(--border)',
+          }}
+        >
           <button
-            className={`btn flex-1 ${tab === 'manual' ? '' : 'btn-ghost'}`}
+            className={
+              'flex-1 py-2 rounded-lg transition-all text-sm ' +
+              (tab === 'manual'
+                ? 'bg-white/8 text-ink-1 shadow-sm'
+                : 'text-ink-3 hover:text-ink-1')
+            }
             onClick={() => setTab('manual')}
           >
             manual
           </button>
           <button
-            className={`btn flex-1 ${tab === 'uri' ? '' : 'btn-ghost'}`}
+            className={
+              'flex-1 py-2 rounded-lg transition-all text-sm ' +
+              (tab === 'uri'
+                ? 'bg-white/8 text-ink-1 shadow-sm'
+                : 'text-ink-3 hover:text-ink-1')
+            }
             onClick={() => setTab('uri')}
           >
             paste otpauth://
@@ -100,26 +117,24 @@ export default function AddAccountDialog({
         </div>
 
         {tab === 'manual' ? (
-          <div className="space-y-3">
-            <div>
-              <label className="block text-xs text-ink-400 mb-1">label</label>
+          <div className="space-y-4">
+            <Field label="label">
               <input
                 className="input"
                 placeholder="cryba#NA1"
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
+                autoFocus
               />
-            </div>
-            <div>
-              <label className="block text-xs text-ink-400 mb-1">issuer</label>
+            </Field>
+            <Field label="issuer">
               <input
                 className="input"
                 value={issuer}
                 onChange={(e) => setIssuer(e.target.value)}
               />
-            </div>
-            <div>
-              <label className="block text-xs text-ink-400 mb-1">secret (base32)</label>
+            </Field>
+            <Field label="secret (base32)">
               <input
                 className="input code-font"
                 autoCapitalize="characters"
@@ -129,12 +144,13 @@ export default function AddAccountDialog({
                 onChange={(e) => setSecret(e.target.value.toUpperCase())}
               />
               {secret && !secretValid ? (
-                <div className="text-xs text-accent-400 mt-1">not a valid base32 string</div>
+                <div className="text-xs text-accent-soft mt-1.5">
+                  not a valid base32 string
+                </div>
               ) : null}
-            </div>
+            </Field>
             <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="block text-xs text-ink-400 mb-1">digits</label>
+              <Field label="digits">
                 <select
                   className="input"
                   value={digits}
@@ -146,9 +162,8 @@ export default function AddAccountDialog({
                     </option>
                   ))}
                 </select>
-              </div>
-              <div>
-                <label className="block text-xs text-ink-400 mb-1">period</label>
+              </Field>
+              <Field label="period">
                 <select
                   className="input"
                   value={period}
@@ -160,9 +175,8 @@ export default function AddAccountDialog({
                     </option>
                   ))}
                 </select>
-              </div>
-              <div>
-                <label className="block text-xs text-ink-400 mb-1">algo</label>
+              </Field>
+              <Field label="algo">
                 <select
                   className="input"
                   value={algo}
@@ -174,34 +188,61 @@ export default function AddAccountDialog({
                   <option value="SHA-256">SHA256</option>
                   <option value="SHA-512">SHA512</option>
                 </select>
-              </div>
+              </Field>
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
-            <label className="block text-xs text-ink-400 mb-1">
-              paste <span className="code-font">otpauth://</span> URI
-            </label>
-            <textarea
-              className="input code-font min-h-[110px]"
-              placeholder="otpauth://totp/Issuer:account?secret=BASE32…&issuer=Issuer&algorithm=SHA256"
-              value={uri}
-              onChange={(e) => setUri(e.target.value)}
-            />
+          <div className="space-y-2">
+            <Field label="otpauth URI">
+              <textarea
+                className="input code-font min-h-[130px] font-mono text-xs leading-relaxed"
+                placeholder="otpauth://totp/Issuer:account?secret=BASE32&issuer=Issuer&algorithm=SHA256"
+                value={uri}
+                onChange={(e) => setUri(e.target.value)}
+              />
+            </Field>
           </div>
         )}
 
-        {err ? <div className="mt-3 text-sm text-accent-400">{err}</div> : null}
+        {err ? (
+          <div
+            className="mt-4 text-sm px-3 py-2 rounded-lg"
+            style={{
+              color: 'var(--accent-soft)',
+              background: 'rgba(255, 79, 79, 0.08)',
+              border: '1px solid rgba(255, 79, 79, 0.25)',
+            }}
+          >
+            {err}
+          </div>
+        ) : null}
 
-        <div className="mt-5 flex gap-2 justify-end">
+        <div className="mt-6 flex gap-2 justify-end">
           <button className="btn btn-ghost" onClick={onClose} disabled={busy}>
             cancel
           </button>
           <button className="btn btn-primary" onClick={save} disabled={busy}>
-            {busy ? 'saving…' : 'save'}
+            {busy ? <span className="spinner" /> : 'save account'}
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <label className="block text-xs text-ink-3 mb-1.5 uppercase tracking-wider">
+        {label}
+      </label>
+      {children}
     </div>
   );
 }

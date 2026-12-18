@@ -23,12 +23,16 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         {items.map((t) => (
           <div
             key={t.id}
-            className="toast pointer-events-auto card px-4 py-3 shadow-lg min-w-[280px] flex items-center justify-between gap-4"
+            className="toast pointer-events-auto card px-4 py-3 min-w-[280px] flex items-center justify-between gap-4"
+            style={{
+              boxShadow:
+                '0 20px 50px -20px rgba(0,0,0,0.6), 0 1px 0 rgba(255,255,255,0.04) inset',
+            }}
           >
-            <span className="text-sm">{t.text}</span>
+            <span className="text-sm text-ink-1">{t.text}</span>
             {t.action ? (
               <button
-                className="text-sm text-accent-400 hover:text-accent-500 font-medium"
+                className="text-sm text-accent-soft hover:text-ink-0 font-medium uppercase tracking-wider text-xs"
                 onClick={() => {
                   t.action?.run();
                   setItems((cur) => cur.filter((x) => x.id !== t.id));

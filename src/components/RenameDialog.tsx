@@ -27,33 +27,47 @@ export default function RenameDialog({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-40 p-4">
-      <div className="card w-full max-w-sm p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-lg font-semibold">rename</h2>
-          <button className="btn-ghost btn text-sm" onClick={onClose}>
+    <div className="fixed inset-0 modal-backdrop flex items-center justify-center z-40 p-4">
+      <div className="card modal-enter w-full max-w-sm p-6">
+        <div className="flex items-center justify-between mb-5">
+          <h2 className="text-lg font-semibold tracking-tight">rename</h2>
+          <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="close">
             ✕
           </button>
         </div>
-        <label className="block text-xs text-ink-400 mb-1">label</label>
-        <input
-          className="input mb-3"
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-          autoFocus
-        />
-        <label className="block text-xs text-ink-400 mb-1">issuer</label>
-        <input
-          className="input"
-          value={issuer}
-          onChange={(e) => setIssuer(e.target.value)}
-        />
-        <div className="mt-5 flex gap-2 justify-end">
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs text-ink-3 mb-1.5 uppercase tracking-wider">
+              label
+            </label>
+            <input
+              className="input"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              autoFocus
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-ink-3 mb-1.5 uppercase tracking-wider">
+              issuer
+            </label>
+            <input
+              className="input"
+              value={issuer}
+              onChange={(e) => setIssuer(e.target.value)}
+            />
+          </div>
+        </div>
+        <div className="mt-6 flex gap-2 justify-end">
           <button className="btn btn-ghost" onClick={onClose} disabled={busy}>
             cancel
           </button>
-          <button className="btn btn-primary" onClick={save} disabled={busy || !label.trim()}>
-            save
+          <button
+            className="btn btn-primary"
+            onClick={save}
+            disabled={busy || !label.trim()}
+          >
+            {busy ? <span className="spinner" /> : 'save'}
           </button>
         </div>
       </div>

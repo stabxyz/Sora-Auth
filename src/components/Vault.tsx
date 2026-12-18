@@ -68,7 +68,6 @@ export default function Vault({
 
   useEffect(() => {
     load().catch((e) => toast.push({ text: `load: ${String(e)}` }));
-
   }, [encKey]);
 
   const visible = useMemo(() => {
@@ -79,8 +78,7 @@ export default function Vault({
     });
     if (!q) return base;
     return base.filter(
-      (r) =>
-        r.label.toLowerCase().includes(q) || r.issuer.toLowerCase().includes(q),
+      (r) => r.label.toLowerCase().includes(q) || r.issuer.toLowerCase().includes(q),
     );
   }, [rows, search]);
 
@@ -190,19 +188,26 @@ export default function Vault({
 
   return (
     <div className="min-h-screen">
-      <header className="border-b border-ink-700 bg-ink-900/90 backdrop-blur sticky top-0 z-10">
-        <div className="max-w-3xl mx-auto flex items-center gap-3 px-5 h-14">
-          <div className="font-semibold">Authenticator</div>
-          <div className="text-xs text-ink-400 truncate hidden sm:block">· {email}</div>
+      <header className="app-header">
+        <div className="max-w-3xl mx-auto flex items-center gap-3 px-5 h-16">
+          <div className="brand">
+            <span className="brand-dot" />
+            <span>Sora Auth</span>
+          </div>
+          {isAdmin ? <span className="pill pill-admin hidden sm:inline-flex">admin</span> : null}
           <div className="flex-1" />
-          <input
-            className="input max-w-[220px]"
-            placeholder="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          <div className="relative hidden sm:block">
+            <SearchIcon />
+            <input
+              className="input input-icon max-w-[240px]"
+              placeholder="search vault"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
           <button className="btn btn-primary" onClick={() => setAddOpen(true)}>
-            + add
+            <span className="text-base leading-none">+</span>
+            <span className="hidden sm:inline">add</span>
           </button>
           <Menu
             onBackup={() => (window.location.href = '/api/backup')}
@@ -213,18 +218,23 @@ export default function Vault({
             showAdmin={isAdmin}
           />
         </div>
+        <div className="sm:hidden px-5 pb-3 relative">
+          <SearchIcon />
+          <input
+            className="input input-icon"
+            placeholder="search vault"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
       </header>
 
-      <main className="max-w-3xl mx-auto px-5 py-6">
+      <main className="max-w-3xl mx-auto px-5 py-6 fade-in">
         <div className="card overflow-hidden divide-line">
           {loading ? (
-            <div className="px-5 py-10 text-center text-ink-400">loading…</div>
+            <LoadingRows />
           ) : visible.length === 0 ? (
-            <div className="px-5 py-14 text-center text-ink-400">
-              {rows.length === 0
-                ? 'empty vault. hit + add to put something in.'
-                : 'nothing matches that search.'}
-            </div>
+            <EmptyState hasAny={rows.length > 0} />
           ) : (
             visible.map((r) =>
               r.payload ? (
@@ -243,25 +253,22 @@ export default function Vault({
                   onRemove={() => removeAccount(r)}
                   onDragStart={() => setDraggingId(r.id)}
                   onDragEnter={() => {
-                    if (draggingId && draggingId !== r.id)
-                      reorderVisible(draggingId, r.id);
+                    if (draggingId && draggingId !== r.id) reorderVisible(draggingId, r.id);
                   }}
                   onDragEnd={onDragEnd}
                 />
               ) : (
-                <div
-                  key={r.id}
-                  className="px-5 py-4 flex items-center gap-3 text-ink-400"
-                >
+                <div key={r.id} className="px-5 py-4 flex items-center gap-3 text-ink-3">
                   <span className="truncate">{r.label}</span>
-                  <span className="text-accent-400 text-sm">undecryptable</span>
+                  <span className="text-accent-soft text-xs">undecryptable</span>
                 </div>
               ),
             )
           )}
         </div>
-        <p className="mt-4 text-[11px] text-ink-400 text-center">
-          codes generate locally in your browser · ciphertext never leaves AES-GCM
+        <p className="mt-5 text-[11px] text-ink-4 text-center">
+          codes generate locally · AES-GCM ciphertext on disk · shared across every allowed
+          discord account
         </p>
       </main>
 
@@ -301,6 +308,71 @@ export default function Vault({
   );
 }
 
+function SearchIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-3 pointer-events-none"
+      aria-hidden
+    >
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </svg>
+  );
+}
+
+function LoadingRows() {
+  return (
+    <div>
+      {[0, 1, 2].map((i) => (
+        <div
+          key={i}
+          className="px-5 py-4 flex items-center gap-4"
+          style={{ opacity: 1 - i * 0.2 }}
+        >
+          <div className="w-10 h-10 rounded-xl shimmer" />
+          <div className="w-12 h-12 rounded-full shimmer" />
+          <div className="flex-1 space-y-2">
+            <div className="h-3.5 w-40 rounded shimmer" />
+            <div className="h-3 w-24 rounded shimmer" />
+          </div>
+          <div className="h-8 w-28 rounded-lg shimmer" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function EmptyState({ hasAny }: { hasAny: boolean }) {
+  return (
+    <div className="px-5 py-16 text-center">
+      <div className="mx-auto mb-4 w-14 h-14 rounded-2xl flex items-center justify-center text-2xl"
+        style={{
+          background: 'linear-gradient(135deg, rgba(255,79,79,0.18), rgba(255,79,79,0.03))',
+          border: '1px solid rgba(255,79,79,0.3)',
+        }}
+      >
+        <span className="brand-dot" style={{ width: '1.75rem', height: '1.75rem' }} />
+      </div>
+      <h3 className="text-base font-medium mb-1">
+        {hasAny ? 'nothing matches' : 'empty vault'}
+      </h3>
+      <p className="text-sm text-ink-3">
+        {hasAny
+          ? 'try a different search term'
+          : 'hit + add to drop your first TOTP seed in'}
+      </p>
+    </div>
+  );
+}
+
 function Menu(props: {
   onBackup: () => void;
   onImport: () => void;
@@ -319,75 +391,75 @@ function Menu(props: {
   return (
     <div className="relative">
       <button
-        className="btn btn-ghost"
+        className="btn btn-ghost btn-icon"
         onClick={(e) => {
           e.stopPropagation();
           setOpen((v) => !v);
         }}
+        title="menu"
       >
-        ⋮
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+          <circle cx="5" cy="12" r="1.8" />
+          <circle cx="12" cy="12" r="1.8" />
+          <circle cx="19" cy="12" r="1.8" />
+        </svg>
       </button>
       {open ? (
-        <div className="absolute right-0 top-10 card w-44 py-1 z-20" onClick={(e) => e.stopPropagation()}>
-          <button
-            className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800"
-            onClick={() => {
-              setOpen(false);
-              props.onBackup();
-            }}
-          >
-            export backup
-          </button>
-          <button
-            className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800"
-            onClick={() => {
-              setOpen(false);
-              props.onImport();
-            }}
-          >
+        <div
+          className="absolute right-0 top-11 card w-48 py-1 z-30 modal-enter"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <MenuItem onClick={() => { setOpen(false); props.onImport(); }}>
             import backup
-          </button>
-          <button
-            className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800"
-            onClick={() => {
-              setOpen(false);
-              props.onTrash();
-            }}
-          >
+          </MenuItem>
+          <MenuItem onClick={() => { setOpen(false); props.onBackup(); }}>
+            export backup
+          </MenuItem>
+          <MenuItem onClick={() => { setOpen(false); props.onTrash(); }}>
             trash
-          </button>
+          </MenuItem>
           {props.showAdmin ? (
             <>
-              <div className="my-1 border-t border-ink-700" />
+              <div className="my-1 mx-2 border-t border-white/5" />
               <a
-                className="block w-full text-left px-3 py-2 text-sm hover:bg-ink-800"
+                className="block w-full text-left px-3 py-2 text-sm hover:bg-white/5 rounded transition-colors"
                 href="/admin"
               >
                 admin panel
               </a>
             </>
           ) : null}
-          <div className="my-1 border-t border-ink-700" />
-          <button
-            className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800"
-            onClick={() => {
-              setOpen(false);
-              props.onLock();
-            }}
-          >
-            lock vault
-          </button>
-          <button
-            className="w-full text-left px-3 py-2 text-sm hover:bg-ink-800 text-accent-400"
-            onClick={async () => {
-              setOpen(false);
-              await props.onLogout();
-            }}
+          <div className="my-1 mx-2 border-t border-white/5" />
+          <MenuItem
+            onClick={async () => { setOpen(false); await props.onLogout(); }}
+            danger
           >
             sign out
-          </button>
+          </MenuItem>
         </div>
       ) : null}
     </div>
+  );
+}
+
+function MenuItem({
+  children,
+  onClick,
+  danger,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      className={
+        'w-full text-left px-3 py-2 text-sm rounded transition-colors hover:bg-white/5 ' +
+        (danger ? 'text-accent-soft' : '')
+      }
+      onClick={onClick}
+    >
+      {children}
+    </button>
   );
 }

@@ -19,10 +19,7 @@ export default function Home() {
     setPhase({ kind: 'loading' });
     let r: Response;
     try {
-      r = await fetch('/api/vault/unlock', {
-        method: 'POST',
-        cache: 'no-store',
-      });
+      r = await fetch('/api/vault/unlock', { method: 'POST', cache: 'no-store' });
     } catch {
       setPhase({ kind: 'error', message: 'network error — try again' });
       return;
@@ -62,8 +59,9 @@ export default function Home() {
 
   if (phase.kind === 'loading') {
     return (
-      <div className="min-h-screen flex items-center justify-center text-ink-400 text-sm">
-        unlocking…
+      <div className="min-h-screen flex items-center justify-center gap-3 text-ink-3 text-sm fade-in">
+        <span className="spinner" />
+        unlocking vault…
       </div>
     );
   }
@@ -73,18 +71,18 @@ export default function Home() {
       phase.kind === 'needs-discord' ? 'sign in with discord' : 'not authorized';
     const body =
       phase.kind === 'needs-discord'
-        ? 'your discord sign-in has expired or was never completed. sign in again to open the vault.'
-        : 'your discord account is not on the allow list. ask an admin to add you.';
+        ? 'your discord sign-in has expired. sign in again to open the shared vault.'
+        : 'your discord account isn\u2019t on the allow list. ask an admin to add you.';
     return (
-      <div className="min-h-screen flex items-center justify-center p-6">
-        <div className="card w-full max-w-sm p-8 text-center">
-          <h1 className="text-xl font-semibold mb-3">{title}</h1>
-          <p className="text-sm text-ink-400 mb-5 leading-relaxed">{body}</p>
-          <a
-            href="/gate"
-            className="btn btn-primary w-full inline-block"
-            style={{ textDecoration: 'none' }}
-          >
+      <div className="min-h-screen flex items-center justify-center p-6 fade-in">
+        <div className="card card-hero w-full max-w-md p-10 text-center">
+          <div className="brand justify-center text-lg mb-5">
+            <span className="brand-dot" />
+            Sora Auth
+          </div>
+          <h1 className="text-2xl font-semibold tracking-tight mb-2">{title}</h1>
+          <p className="text-sm text-ink-3 mb-7 leading-relaxed max-w-sm mx-auto">{body}</p>
+          <a href="/gate" className="btn btn-primary w-full">
             {phase.kind === 'needs-discord' ? 'go to sign-in' : 'back to gate'}
           </a>
         </div>
@@ -94,10 +92,10 @@ export default function Home() {
 
   if (phase.kind === 'error') {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6">
-        <div className="card w-full max-w-sm p-8 text-center">
-          <h1 className="text-xl font-semibold mb-3">couldn&apos;t unlock</h1>
-          <p className="text-sm text-accent-400 mb-5">{phase.message}</p>
+      <div className="min-h-screen flex items-center justify-center p-6 fade-in">
+        <div className="card w-full max-w-md p-10 text-center">
+          <h1 className="text-xl font-semibold mb-2">couldn&apos;t unlock</h1>
+          <p className="text-sm text-accent-soft mb-6">{phase.message}</p>
           <button className="btn btn-primary w-full" onClick={unlock}>
             try again
           </button>
