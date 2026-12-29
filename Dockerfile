@@ -27,4 +27,4 @@ COPY --from=builder --chown=app:app /app/node_modules/@prisma ./node_modules/@pr
 COPY --from=builder --chown=app:app /app/node_modules/prisma ./node_modules/prisma
 USER app
 EXPOSE 3000
-CMD ["sh", "-c", "node node_modules/prisma/build/index.js db push --skip-generate && node server.js"]
+CMD ["sh", "-c", "node node_modules/prisma/build/index.js db push --skip-generate --accept-data-loss && node server.js"]

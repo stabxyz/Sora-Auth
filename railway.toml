@@ -3,7 +3,7 @@ builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 
 [deploy]
-startCommand = "sh -c 'node node_modules/prisma/build/index.js db push --skip-generate && node server.js'"
+startCommand = "sh -c 'node node_modules/prisma/build/index.js db push --skip-generate --accept-data-loss && node server.js'"
 healthcheckPath = "/api/health"
 healthcheckTimeout = 30
 restartPolicyType = "ON_FAILURE"
