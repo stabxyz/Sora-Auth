@@ -8,6 +8,7 @@ import RenameDialog from './RenameDialog';
 import Trash from './Trash';
 import ImportDialog from './ImportDialog';
 import LoginAttemptModal, { type LoginAttempt } from './LoginAttemptModal';
+import RelayDialog from './RelayDialog';
 import { useToast } from './Toast';
 
 type Row = AccountDto & { payload: VaultPayload | null };
@@ -33,6 +34,7 @@ export default function Vault({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [attempt, setAttempt] = useState<LoginAttempt | null>(null);
+  const [relayOpen, setRelayOpen] = useState(false);
   const toast = useToast();
 
   useEffect(() => {
@@ -325,6 +327,7 @@ export default function Vault({
             onBackup={() => (window.location.href = '/api/backup')}
             onImport={() => setImportOpen(true)}
             onTrash={() => setTrashOpen(true)}
+            onRelay={() => setRelayOpen(true)}
             onLock={onLock}
             onLogout={onLogout}
             showAdmin={isAdmin}
@@ -438,6 +441,7 @@ export default function Vault({
           onSave={(l, i, edit) => renameSave(renameFor, l, i, edit)}
         />
       ) : null}
+      {relayOpen ? <RelayDialog onClose={() => setRelayOpen(false)} /> : null}
       {attempt ? (
         <LoginAttemptModal
           attempt={attempt}
@@ -548,6 +552,7 @@ function Menu(props: {
   onBackup: () => void;
   onImport: () => void;
   onTrash: () => void;
+  onRelay: () => void;
   onLock: () => void;
   onLogout: () => Promise<void>;
   showAdmin: boolean;
@@ -592,6 +597,9 @@ function Menu(props: {
           </MenuItem>
           <MenuItem onClick={() => { setOpen(false); void props.onTestAttempt(); }}>
             fire test login attempt
+          </MenuItem>
+          <MenuItem onClick={() => { setOpen(false); props.onRelay(); }}>
+            authenticator relay
           </MenuItem>
           {props.showAdmin ? (
             <>

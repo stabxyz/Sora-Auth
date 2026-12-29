@@ -7,7 +7,15 @@ const PASS_PATHS = new Set([
   '/apple-touch-icon.png',
   '/apple-touch-icon-precomposed.png',
 ]);
-const PASS_PREFIXES = ['/gate', '/api/gate', '/api/health', '/_next'];
+const PASS_PREFIXES = [
+  '/gate',
+  '/api/gate',
+  '/api/health',
+  '/api/relay/ingest',
+  '/api/relay/pending',
+  '/api/relay/ack',
+  '/_next',
+];
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;

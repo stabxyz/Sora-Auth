@@ -13,6 +13,7 @@ model User {
   authHashB64 String
   authSaltB64 String
   encSaltB64  String
+  relayToken  String?   @unique
   createdAt   DateTime  @default(now())
   accounts    Account[]
   sessions    Session[]
@@ -56,17 +57,24 @@ model AllowedDiscordUser {
 }
 
 model LoginAttempt {
-  id           String    @id @default(cuid())
-  userId       String
-  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  accountLabel String
-  location     String?
-  source       String?
-  status       String    @default("pending")
-  createdAt    DateTime  @default(now())
-  respondedAt  DateTime?
-  expiresAt    DateTime
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountLabel  String
+  location      String?
+  source        String?
+  status        String    @default("pending")
+  suuid         String?
+  cluster       String?
+  puuid         String?
+  latitude      Float?
+  longitude     Float?
+  relayHandled  Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  respondedAt   DateTime?
+  expiresAt     DateTime
 
   @@index([userId, status, createdAt])
+  @@index([userId, relayHandled, status])
   @@index([expiresAt])
 }
