@@ -5,15 +5,16 @@
 // the row so the UI can surface a "re-sign in" CTA when the stored cookies
 // no longer mint a token.
 
+import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { requireUser, jsonError, HttpError } from '@/lib/session';
+import { checkOrigin } from '@/lib/origin';
 import {
   openBytes,
   sealBytes,
   mintAccessTokenFromCookies,
   registerMpsDevice,
-  waitForFcm,
-  registerFcmDevice,
+  waitForSharedFcmToken,
   fcmConfigured,
   type SsoCookies,
 } from '@/lib/riot';
@@ -22,10 +23,12 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(
-  _req: Request,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
   try {
+    const bad = checkOrigin(req);
+    if (bad) return bad;
     const user = await requireUser();
     const { id } = await params;
     const acct = await prisma.riotAccount.findUnique({ where: { id } });
@@ -39,13 +42,22 @@ export async function POST(
       return Response.json({ pushState: 'disabled', pushLastError: 'push identity not configured' });
     }
 
-    const fcmToken = await waitForFcm();
+    // Shared-receiver model: one FCM token per deploy, owned by the
+    // worker. We just hand Riot the current token; no per-account
+    // credentials to write.
+    const fcmToken = await waitForSharedFcmToken(15_000);
     if (!fcmToken) {
       await prisma.riotAccount.update({
         where: { id },
-        data: { pushState: 'failed', pushLastError: 'fcm service not ready' },
+        data: {
+          pushState: 'failed',
+          pushLastError: 'fcm service not ready (worker boot timeout)',
+        },
       });
-      return Response.json({ pushState: 'failed', pushLastError: 'fcm service not ready' });
+      return Response.json({
+        pushState: 'failed',
+        pushLastError: 'fcm service not ready',
+      });
     }
 
     const sso = openBytes<SsoCookies>(acct.ssoCookies as Buffer);
@@ -60,14 +72,10 @@ export async function POST(
 
     const reg = await registerMpsDevice(accessToken, fcmToken);
     if (reg.ok || reg.status === 204) {
-      const trinity = await registerFcmDevice();
       await prisma.riotAccount.update({
         where: { id },
         data: {
           accessToken: sealBytes(accessToken),
-          riotDeviceToken: sealBytes(fcmToken),
-          fcmAndroidId: trinity.androidId ? sealBytes(trinity.androidId) : null,
-          fcmSecurityToken: trinity.securityToken ? sealBytes(trinity.securityToken) : null,
           pushState: 'registered',
           pushLastSyncAt: new Date(),
           pushLastError: null,

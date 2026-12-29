@@ -12,6 +12,7 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { requireUser, jsonError, HttpError } from '@/lib/session';
+import { checkOrigin } from '@/lib/origin';
 import { checkLock, recordFailureBounded, recordSuccess } from '@/lib/rate-limit';
 import { CookieJar, sealBytes, signIn } from '@/lib/riot';
 import { finalizeReady, type SigninStateBlob } from '@/lib/riot/signin-flow';
@@ -23,6 +24,8 @@ const SIGNIN_TTL_MS = 15 * 60 * 1000;
 
 export async function POST(req: NextRequest): Promise<Response> {
   try {
+    const bad = checkOrigin(req);
+    if (bad) return bad;
     const user = await requireUser();
     const body = (await req.json().catch(() => ({}))) as {
       username?: string;
@@ -58,7 +61,6 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
 
     const state: SigninStateBlob = { username, password, jar: jar.toJSON() };
-    const cookieJarBlob = sealBytes(state);
     const expiresAt = new Date(now + SIGNIN_TTL_MS);
 
     if (result.stage === 'ok') {
@@ -79,11 +81,13 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
 
     if (result.stage === 'need_captcha') {
+      // captcha retry needs another /authentication PUT with the same
+      // credentials, so password rides along for this stage.
       const session = await prisma.signinSession.create({
         data: {
           userId: user.id,
           stage: 'captcha',
-          cookieJar: cookieJarBlob,
+          cookieJar: sealBytes(state),
           captchaSitekey: result.sitekey,
           expiresAt,
         },
@@ -95,12 +99,17 @@ export async function POST(req: NextRequest): Promise<Response> {
       });
     }
 
-    // need_mfa
+    // need_mfa — the next step is a type:'multifactor' PUT that uses
+    // the cookie jar's session, not the password. Drop it from the blob.
+    const mfaState: SigninStateBlob = {
+      username,
+      jar: jar.toJSON(),
+    };
     const session = await prisma.signinSession.create({
       data: {
         userId: user.id,
         stage: 'mfa',
-        cookieJar: cookieJarBlob,
+        cookieJar: sealBytes(mfaState),
         emailHint: result.emailHint || null,
         expiresAt,
       },

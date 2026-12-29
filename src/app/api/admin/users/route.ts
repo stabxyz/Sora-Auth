@@ -8,29 +8,12 @@ import {
   listAllowedUsers,
 } from '@/lib/allowlist';
 import { verifyDiscordId } from '@/lib/signed-id';
+import { checkOrigin } from '@/lib/origin';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const MAX_NOTE_LEN = 200;
-
-function checkOrigin(req: NextRequest): Response | null {
-  const host = req.headers.get('host');
-  const origin = req.headers.get('origin');
-  // Browser mutating requests reliably carry Origin. If it is missing on a
-  // mutation, refuse — same-site browser CSRF is already blocked by
-  // sameSite=lax, this closes the non-browser cookie-replay surface.
-  if (!origin || !host) {
-    return Response.json({ error: 'bad origin' }, { status: 403 });
-  }
-  try {
-    const o = new URL(origin).host;
-    if (o !== host) return Response.json({ error: 'bad origin' }, { status: 403 });
-  } catch {
-    return Response.json({ error: 'bad origin' }, { status: 403 });
-  }
-  return null;
-}
 
 async function requireAdmin(req: NextRequest, mutating: boolean): Promise<string | Response> {
   if (mutating) {

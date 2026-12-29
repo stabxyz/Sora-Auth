@@ -13,7 +13,7 @@ import { useToast } from './Toast';
 type Step = 'auth' | 'captcha' | 'mfa' | 'ready' | 'enrolling' | 'done' | 'error';
 
 type SigninResponse = {
-  sessionId?: string;
+  signinToken?: string;
   stage: 'ok' | 'ready' | 'need_mfa' | 'mfa' | 'need_captcha' | 'captcha';
   sitekey?: string;
   emailHint?: string;
@@ -22,12 +22,22 @@ type SigninResponse = {
   puuid?: string;
 };
 
-type EnrollResponse = {
-  riotAccountId: string;
+type RiotAccountDto = {
+  id: string;
   riotId: string;
   puuid: string;
-  pushEnabled: boolean;
-  pushError: string | null;
+  gameName: string;
+  tagLine: string;
+  device: string;
+  pushState: 'pending' | 'registered' | 'failed' | 'disabled' | string;
+  pushLastSyncAt: string | null;
+  pushLastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type EnrollResponse = {
+  account: RiotAccountDto;
 };
 
 type HCaptchaGlobal = {
@@ -61,11 +71,11 @@ export default function AddRiotAccount({
   onEnrolled?: () => void;
 }) {
   const [step, setStep] = useState<Step>('auth');
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
 
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [signinToken, setSigninToken] = useState<string | null>(null);
   const [emailHint, setEmailHint] = useState<string>('');
   const [codeLength, setCodeLength] = useState(6);
   const [sitekey, setSitekey] = useState<string>('');
@@ -95,7 +105,7 @@ export default function AddRiotAccount({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy, sessionId]);
+  }, [busy, signinToken]);
 
   // Mount hCaptcha widget when captcha step opens.
   useEffect(() => {
@@ -172,7 +182,7 @@ export default function AddRiotAccount({
   async function submitSignin(e?: React.FormEvent) {
     e?.preventDefault();
     setErr(null);
-    if (!email.trim() || !password) {
+    if (!username.trim() || !password) {
       setErr('email and password required');
       return;
     }
@@ -181,7 +191,7 @@ export default function AddRiotAccount({
       const r = await fetch('/api/riot/signin', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify({ username: username.trim(), password }),
       });
       await handleSigninResponse(r);
     } catch (e) {
@@ -193,19 +203,17 @@ export default function AddRiotAccount({
 
   async function submitCaptcha(token: string) {
     setErr(null);
-    if (!sessionId) {
+    if (!signinToken) {
       setErr('signin session missing');
       return;
     }
     setBusy(true);
     try {
-      const r = await fetch('/api/riot/signin/captcha', {
+      const r = await fetch('/api/riot/captcha', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          sessionId,
-          email: email.trim(),
-          password,
+          signinToken,
           hcaptchaToken: token,
         }),
       });
@@ -225,16 +233,16 @@ export default function AddRiotAccount({
       setErr('enter the code from your email');
       return;
     }
-    if (!sessionId) {
+    if (!signinToken) {
       setErr('signin session missing');
       return;
     }
     setBusy(true);
     try {
-      const r = await fetch('/api/riot/signin/mfa', {
+      const r = await fetch('/api/riot/mfa', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId, code }),
+        body: JSON.stringify({ signinToken, code }),
       });
       await handleSigninResponse(r);
     } catch (e) {
@@ -252,7 +260,7 @@ export default function AddRiotAccount({
       throw new Error(j.error ?? `HTTP ${r.status}`);
     }
     const j = (await r.json()) as SigninResponse;
-    if (j.sessionId) setSessionId(j.sessionId);
+    if (j.signinToken) setSigninToken(j.signinToken);
     const stage = j.stage;
     if (stage === 'ok' || stage === 'ready') {
       if (j.riotId) setRiotId(j.riotId);
@@ -275,17 +283,17 @@ export default function AddRiotAccount({
 
   async function submitEnroll() {
     setErr(null);
-    if (!sessionId) {
+    if (!signinToken) {
       setErr('signin session missing');
       return;
     }
     setBusy(true);
     setStep('enrolling');
     try {
-      const r = await fetch('/api/riot/enroll', {
+      const r = await fetch('/api/riot/accounts', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId, device: device.trim() || undefined }),
+        body: JSON.stringify({ signinToken, device: device.trim() || undefined }),
       });
       if (!r.ok) {
         const j = (await r.json().catch(() => ({ error: `HTTP ${r.status}` }))) as {
@@ -294,11 +302,12 @@ export default function AddRiotAccount({
         throw new Error(j.error ?? `HTTP ${r.status}`);
       }
       const j = (await r.json()) as EnrollResponse;
-      setRiotId(j.riotId);
-      setPushEnabled(!!j.pushEnabled);
-      setPushError(j.pushError ?? null);
+      const acc = j.account;
+      setRiotId(acc.riotId);
+      setPushEnabled(acc.pushState === 'registered');
+      setPushError(acc.pushLastError ?? null);
       setStep('done');
-      toast.push({ text: `linked ${j.riotId}` }, 1800);
+      toast.push({ text: `linked ${acc.riotId}` }, 1800);
       onEnrolled?.();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'enroll failed');
@@ -309,12 +318,12 @@ export default function AddRiotAccount({
   }
 
   async function cancel(): Promise<void> {
-    if (sessionId) {
+    if (signinToken) {
       try {
-        await fetch('/api/riot/signin/cancel', {
+        await fetch('/api/riot/cancel', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sessionId }),
+          body: JSON.stringify({ signinToken }),
           keepalive: true,
         });
       } catch {
@@ -376,8 +385,8 @@ export default function AddRiotAccount({
                 autoComplete="username"
                 autoCapitalize="none"
                 spellCheck={false}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
                 autoFocus
               />
             </Field>

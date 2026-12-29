@@ -5,12 +5,15 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { requireUser, jsonError, HttpError } from '@/lib/session';
+import { checkOrigin } from '@/lib/origin';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest): Promise<Response> {
   try {
+    const bad = checkOrigin(req);
+    if (bad) return bad;
     const user = await requireUser();
     const body = (await req.json().catch(() => ({}))) as { signinToken?: string };
     const signinToken = (body.signinToken || '').toString();

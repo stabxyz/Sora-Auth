@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build:worker": "esbuild worker/index.ts --bundle --platform=node --target=node20 --format=cjs --outfile=dist-worker/index.js --external:@prisma/client --external:@eneris/push-receiver --external:.prisma/client --log-level=warning",
+    "build:worker": "esbuild worker/index.ts --bundle --platform=node --target=node20 --format=cjs --outfile=dist-worker/index.js --external:@prisma/client --external:@eneris/push-receiver --external:.prisma/client --external:pg --external:pg-native --log-level=warning",
     "build": "prisma generate && next build && npm run build:worker",
     "start": "next start -p ${PORT:-3000}",
     "start:worker": "node dist-worker/index.js",
@@ -14,7 +14,9 @@
   "dependencies": {
     "@eneris/push-receiver": "^4.4.0",
     "@prisma/client": "5.22.0",
+    "@types/pg": "^8.23.1",
     "next": "15.1.11",
+    "pg": "^8.23.1",
     "react": "19.0.0",
     "react-dom": "19.0.0"
   },

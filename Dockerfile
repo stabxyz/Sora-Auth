@@ -55,4 +55,4 @@ EXPOSE 3000
 #
 # Expected Railway setup: one service leaves START_CMD empty (web), a
 # second service (same image) sets START_CMD=worker.
-CMD ["sh", "-c", "case \"${START_CMD:-}\" in \"\") exec sh -c 'node node_modules/prisma/build/index.js db push --skip-generate --accept-data-loss && exec node server.js' ;; worker) exec node dist-worker/index.js ;; *) exec sh -c \"$START_CMD\" ;; esac"]
+CMD ["sh", "-c", "case \"${START_CMD:-}\" in \"\") exec sh -c 'node node_modules/prisma/build/index.js db push --skip-generate --accept-data-loss && exec node server.js' ;; worker) exec node dist-worker/index.js ;; *) echo \"unknown START_CMD: '$START_CMD' (expected empty or 'worker')\" >&2; exit 1 ;; esac"]

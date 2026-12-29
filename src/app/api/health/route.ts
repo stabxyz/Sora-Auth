@@ -1,26 +1,21 @@
-// Healthcheck. Also warms the FCM listener singleton so pushes start
-// flowing right after the deploy is probed by Railway/upstream.
+// Healthcheck. Reports whether the deploy's shared FCM token is live.
+// The receiver itself lives in the worker service; this route only
+// reads the FcmDevice row.
 
-import { ensureFcm, getFcmToken, fcmConfigured } from '@/lib/riot/fcm';
+import { fcmConfigured, getSharedFcmToken } from '@/lib/riot/fcm';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-export function GET(): Response {
-  // Fire-and-forget: ensureFcm() is a singleton, so repeated calls after
-  // the first are cheap (return the cached token promise). No await so
-  // the probe answers immediately.
-  if (fcmConfigured()) {
-    ensureFcm().catch((e) => {
-      console.error('[health] ensureFcm failed', e);
-    });
-  }
+export async function GET(): Promise<Response> {
+  const configured = fcmConfigured();
+  const token = configured ? await getSharedFcmToken() : null;
   return Response.json({
     ok: true,
     ts: Date.now(),
     fcm: {
-      configured: fcmConfigured(),
-      token: getFcmToken() ? 'ready' : 'cold',
+      configured,
+      token: token ? 'ready' : 'cold',
     },
   });
 }

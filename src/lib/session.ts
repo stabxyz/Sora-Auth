@@ -1,6 +1,7 @@
 import { cookies } from 'next/headers';
 import { randomBytes } from 'node:crypto';
 import { prisma } from './db';
+import { redact } from './log-redact';
 
 const COOKIE = 'sid';
 const TTL_HOURS = 12;
@@ -72,7 +73,7 @@ export function jsonError(err: unknown): Response {
       status: err.status,
       headers: { 'content-type': 'application/json' },
     });
-  console.error(err);
+  console.error(redact(err));
   return new Response(JSON.stringify({ error: 'internal' }), {
     status: 500,
     headers: { 'content-type': 'application/json' },

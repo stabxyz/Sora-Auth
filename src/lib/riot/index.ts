@@ -11,6 +11,7 @@ export {
   fetchFactors,
   enableRiotMobile,
   verifyRiotMobile,
+  disableRiotMobile,
   readSsoCookies,
   registerMpsDevice,
   respondToMfa,
@@ -35,9 +36,8 @@ export type { CookieRecord } from './cookie-jar';
 export { sealBytes, openBytes, openBytesOrNull } from './vault-blob';
 
 export {
-  ensureFcm,
-  waitForFcm,
-  registerFcmDevice,
-  getFcmToken,
   fcmConfigured,
+  getSharedFcmToken,
+  waitForSharedFcmToken,
+  notifyAccountAdded,
 } from './fcm';

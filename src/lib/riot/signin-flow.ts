@@ -2,6 +2,14 @@
 // /authentication PUT lands on type:'response', mint a fresh ritoplus token
 // off the cookie jar so the stored token is the long-lived one the enroll
 // step needs, then persist a 'ready' SigninSession row.
+//
+// Password handling: SigninStateBlob.password is kept only while the
+// sign-in sits at stage:'auth' or stage:'captcha' (captcha retries need
+// another /authentication PUT with the same credentials). As soon as the
+// state transitions to 'mfa' or 'ready' the password is dropped from the
+// sealed blob — MFA submit uses the cookie jar's session and the final
+// enroll step reaches Riot entirely with the minted bearer, so there is
+// no reason to keep plaintext credentials alive for the full TTL.
 
 import { prisma } from '@/lib/db';
 import {
@@ -16,7 +24,9 @@ import {
 
 export interface SigninStateBlob {
   username: string;
-  password: string;
+  // password is present while the flow still needs it (auth, captcha);
+  // dropped once we advance to mfa or ready.
+  password?: string;
   jar: CookieRecord[];
 }
 
@@ -40,9 +50,10 @@ export async function finalizeReady(
   const finalAccess = minted?.accessToken || accessToken;
   const finalId = minted?.idToken || idToken;
 
+  // At this point the sign-in is done: the enroll step reads the jar and
+  // the minted bearer, and never needs the password again. Drop it.
   const nextState: SigninStateBlob = {
     username: state.username,
-    password: state.password,
     jar: jar.toJSON(),
   };
 

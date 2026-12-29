@@ -52,7 +52,6 @@ export default function Vault({
             location: string | null;
             latitude: number | null;
             longitude: number | null;
-            ipAddress?: string | null;
             cluster: string | null;
             puuid: string | null;
             suuid: string | null;
@@ -81,7 +80,6 @@ export default function Vault({
             tagLine: a.tagLine,
             latitude: a.latitude,
             longitude: a.longitude,
-            ipAddress: a.ipAddress ?? null,
             cluster: a.cluster,
           };
         });
@@ -618,11 +616,11 @@ function Menu(props: {
           <MenuItem onClick={() => { setOpen(false); props.onRiotAccounts(); }}>
             riot accounts
           </MenuItem>
-          <MenuItem onClick={() => { setOpen(false); void props.onTestAttempt(); }}>
-            fire test login attempt
-          </MenuItem>
           {props.showAdmin ? (
             <>
+              <MenuItem onClick={() => { setOpen(false); void props.onTestAttempt(); }}>
+                fire test login attempt
+              </MenuItem>
               <div className="my-1 mx-2 border-t border-white/5" />
               <a
                 className="block w-full text-left px-3 py-2 text-sm hover:bg-white/5 rounded transition-colors"

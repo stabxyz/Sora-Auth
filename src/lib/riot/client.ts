@@ -266,18 +266,42 @@ export async function submitCaptcha(
   sitekey: string,
   captchaToken: string,
 ): Promise<SignInResult> {
-  const r = await riotFetch(jar, AUTHENTICATE_URL, {
-    method: 'PUT',
-    body: {
-      type: 'auth',
-      username,
-      password,
-      captcha: `hcaptcha ${sitekey} ${captchaToken}`,
-      remember: true,
-      language: 'en_US',
-    },
-  });
-  return interpretAuth(r);
+  // FILL: Riot captcha payload shape — Electron build uses the space-
+  // delimited `hcaptcha <sitekey> <token>` form; some tenants want the
+  // nested `{ hcaptcha: { key, response } }` form instead. Try space
+  // first; if the server comes back with the SAME captcha challenge,
+  // retry with the object form before surfacing the wall.
+  const baseBody = {
+    type: 'auth' as const,
+    username,
+    password,
+    remember: true,
+    language: 'en_US',
+  };
+  const spaceBody = {
+    ...baseBody,
+    captcha: `hcaptcha ${sitekey} ${captchaToken}`,
+  };
+  const objectBody = {
+    ...baseBody,
+    captcha: { hcaptcha: { key: sitekey, response: captchaToken } },
+  };
+
+  const first = await riotFetch(jar, AUTHENTICATE_URL, { method: 'PUT', body: spaceBody });
+  const firstInterp = interpretAuth(first);
+  if (firstInterp.stage !== 'need_captcha' || firstInterp.sitekey !== sitekey) {
+    console.log('[riot-captcha] space-delimited form accepted');
+    return firstInterp;
+  }
+
+  const second = await riotFetch(jar, AUTHENTICATE_URL, { method: 'PUT', body: objectBody });
+  const secondInterp = interpretAuth(second);
+  if (secondInterp.stage !== 'need_captcha' || secondInterp.sitekey !== sitekey) {
+    console.log('[riot-captcha] nested object form accepted');
+  } else {
+    console.log('[riot-captcha] both forms rejected');
+  }
+  return secondInterp;
 }
 
 export async function submitMfaCode(jar: CookieJar, code: string): Promise<SignInResult> {
@@ -432,6 +456,24 @@ export async function verifyRiotMobile(
     body: { device, otp },
   });
   return { ok: r.ok, status: r.status, text: r.text };
+}
+
+// DELETE /api/mfa/v2/factors/riotmobile — tells Riot to drop the mobile
+// authenticator factor server-side. Used when the user rolls back a
+// partial enrollment (verify or push registration failed) or removes an
+// account with ?revoke=1. Needs the cookie jar's authenticated session
+// plus the account page's csrf token (same requirement as enable).
+const DISABLE_URL = `${ACCOUNT_ORIGIN}/api/mfa/v2/factors/riotmobile`;
+
+export async function disableRiotMobile(
+  jar: CookieJar,
+  csrf: string,
+): Promise<{ ok: boolean; status: number; text: string }> {
+  const r = await riotFetch(jar, DISABLE_URL, { method: 'DELETE', csrf });
+  // Riot answers 204 on success; some flows have been observed to answer
+  // 200 with an empty body. Treat either as ok.
+  const ok = r.ok || r.status === 204;
+  return { ok, status: r.status, text: r.text };
 }
 
 export function readSsoCookies(jar: CookieJar): SsoCookies {

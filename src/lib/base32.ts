@@ -1,7 +1,18 @@
 const ALPH = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const VALID_LEN_MOD8: ReadonlySet<number> = new Set<number>([0, 2, 4, 5, 7]);
+
+export function isValidBase32Length(len: number): boolean {
+  if (!Number.isInteger(len) || len < 0) return false;
+  return VALID_LEN_MOD8.has(len % 8);
+}
 
 export function base32Decode(input: string): Uint8Array {
   const clean = input.replace(/=+$/g, '').toUpperCase().replace(/\s+/g, '');
+  if (!isValidBase32Length(clean.length)) {
+    throw new Error(
+      `invalid base32 length: ${clean.length} (expected length % 8 in {0,2,4,5,7} per RFC 4648)`,
+    );
+  }
   const out: number[] = [];
   let bits = 0;
   let value = 0;
@@ -14,6 +25,9 @@ export function base32Decode(input: string): Uint8Array {
       bits -= 8;
       out.push((value >>> bits) & 0xff);
     }
+  }
+  if (bits >= 5) {
+    out.push((value << (8 - bits)) & 0xff);
   }
   return new Uint8Array(out);
 }

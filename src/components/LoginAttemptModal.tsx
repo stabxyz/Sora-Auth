@@ -10,7 +10,6 @@ export type LoginAttempt = {
   tagLine?: string | null;
   latitude?: number | null;
   longitude?: number | null;
-  ipAddress?: string | null;
   cluster?: string | null;
 };
 
@@ -128,12 +127,6 @@ export default function LoginAttemptModal({
                   ) : null
                 }
               />
-            </>
-          ) : null}
-          {attempt.ipAddress ? (
-            <>
-              <Divider />
-              <Row label="IP" value={attempt.ipAddress} mono />
             </>
           ) : null}
           {attempt.cluster ? (

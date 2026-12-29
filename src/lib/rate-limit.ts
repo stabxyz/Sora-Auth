@@ -77,6 +77,73 @@ export function recordFailureBounded(key: string, now: number): number {
   return recordFailure(key, now);
 }
 
+// -----------------------------------------------------------------------
+// SigninSession-scoped failure counter.
+//
+// Independent from the tiered checkLock/recordFailure store above: we don't
+// want tier-based backoff for MFA code attempts, we want a hard cap. Keyed
+// on signinToken so one hijacked cookie can't brute-force a different
+// session's 6-digit code by starting a fresh signin and reusing the counter.
+//
+// Capacity: MAX_MFA_ATTEMPTS. After that many failed /captcha or /mfa
+// submissions the caller must delete the SigninSession row and return 429.
+// -----------------------------------------------------------------------
+
+export const MAX_MFA_ATTEMPTS = 5;
+
+type MfaEntry = { failures: number; firstFailureAt: number };
+type MfaStore = Map<string, MfaEntry>;
+
+const mg = globalThis as unknown as { __saMfaFailStore?: MfaStore };
+if (!mg.__saMfaFailStore) mg.__saMfaFailStore = new Map();
+const mfaStore = mg.__saMfaFailStore;
+
+const MFA_WINDOW_MS = 15 * 60_000;
+
+function mfaPruneIfNeeded(): void {
+  if (mfaStore.size <= MAX_STORE_ENTRIES) return;
+  const now = Date.now();
+  for (const [k, v] of mfaStore) {
+    if (now > v.firstFailureAt + MFA_WINDOW_MS) mfaStore.delete(k);
+  }
+  if (mfaStore.size <= MAX_STORE_ENTRIES) return;
+  const over = mfaStore.size - MAX_STORE_ENTRIES;
+  let dropped = 0;
+  for (const k of mfaStore.keys()) {
+    if (dropped >= over) break;
+    mfaStore.delete(k);
+    dropped++;
+  }
+}
+
+// Record one failed attempt against `signinToken`. Returns the resulting
+// failure count. Caller compares against MAX_MFA_ATTEMPTS.
+export function recordMfaFailure(signinToken: string, now: number): number {
+  mfaPruneIfNeeded();
+  const prev = mfaStore.get(signinToken);
+  if (!prev || now > prev.firstFailureAt + MFA_WINDOW_MS) {
+    mfaStore.set(signinToken, { failures: 1, firstFailureAt: now });
+    return 1;
+  }
+  const next = prev.failures + 1;
+  mfaStore.set(signinToken, { failures: next, firstFailureAt: prev.firstFailureAt });
+  return next;
+}
+
+export function getMfaFailures(signinToken: string, now: number): number {
+  const e = mfaStore.get(signinToken);
+  if (!e) return 0;
+  if (now > e.firstFailureAt + MFA_WINDOW_MS) {
+    mfaStore.delete(signinToken);
+    return 0;
+  }
+  return e.failures;
+}
+
+export function clearMfaFailures(signinToken: string): void {
+  mfaStore.delete(signinToken);
+}
+
 export function clientIp(req: {
   headers: { get: (name: string) => string | null };
 }): string {

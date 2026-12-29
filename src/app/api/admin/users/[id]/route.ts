@@ -8,24 +8,10 @@ import {
   setUserRole,
 } from '@/lib/allowlist';
 import { verifyDiscordId } from '@/lib/signed-id';
+import { checkOrigin } from '@/lib/origin';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-function checkOrigin(req: NextRequest): Response | null {
-  const host = req.headers.get('host');
-  const origin = req.headers.get('origin');
-  if (!origin || !host) {
-    return Response.json({ error: 'bad origin' }, { status: 403 });
-  }
-  try {
-    const o = new URL(origin).host;
-    if (o !== host) return Response.json({ error: 'bad origin' }, { status: 403 });
-  } catch {
-    return Response.json({ error: 'bad origin' }, { status: 403 });
-  }
-  return null;
-}
 
 async function requireAdmin(req: NextRequest): Promise<string | Response> {
   const bad = checkOrigin(req);

@@ -8,8 +8,15 @@ import { deriveSharedVaultKeyB64 } from '@/lib/vault-key';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const SHARED_USER_ID = 'shared';
-const SHARED_USER_EMAIL = 'shared@vault';
+// Per-discord identity: userId = `discord:<snowflake>`. The upstream
+// zero-knowledge password columns (authHashB64 / authSaltB64 / encSaltB64)
+// are not used in Discord-only mode and store empty strings; the vault key
+// is derived from the deployment-wide shared secret via vault-key.ts.
+//
+// User.discordId is also set on the row (unique in schema.prisma). This
+// lets other code look a user up by discord id directly if it needs to —
+// right now the id-based lookup is enough and is the one the session
+// subsystem uses.
 
 export async function POST(): Promise<Response> {
   const jar = await cookies();
@@ -21,19 +28,19 @@ export async function POST(): Promise<Response> {
     return Response.json({ error: 'not on the allow list' }, { status: 403 });
   }
 
-  // Lazy-create the shared vault owner on first unlock.
-  // The password-field columns are leftover from the upstream project's
-  // zero-knowledge flow and are not used in Discord-only mode; store empties.
+  const userId = `discord:${discordId}`;
+  const userEmail = `discord:${discordId}@vault`;
   const user = await prisma.user.upsert({
-    where: { id: SHARED_USER_ID },
+    where: { id: userId },
     create: {
-      id: SHARED_USER_ID,
-      email: SHARED_USER_EMAIL,
+      id: userId,
+      email: userEmail,
+      discordId,
       authHashB64: '',
       authSaltB64: '',
       encSaltB64: '',
     },
-    update: {},
+    update: { discordId },
   });
 
   await createSession(user.id);
