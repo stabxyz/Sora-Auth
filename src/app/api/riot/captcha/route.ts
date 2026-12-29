@@ -1,12 +1,22 @@
-// POST /api/riot/captcha — submit hCaptcha token to continue sign-in.
-// Body: { signinToken, hcaptchaToken }.
-// Reads the SigninSession state (jar + username/password + stored sitekey),
-// re-PUTs /authentication with the captcha blob, then follows the same
-// stage-branching as POST /api/riot/signin.
+// POST /api/riot/captcha — submit hCaptcha token + password to continue sign-in.
+// Body: { signinToken, hcaptchaToken, password }.
+// Reads the SigninSession state (jar + username + stored sitekey), takes
+// the password from the request body (never from the stored blob — the
+// blob holds no password at any stage), re-PUTs /authentication with
+// the captcha payload, then follows the same stage-branching as
+// POST /api/riot/signin.
 //
-// Fail cap: a FailureCounter keyed on signinToken counts every Riot 4xx
-// (auth_failure + rate_limited) across /captcha and /mfa. After
-// MAX_MFA_ATTEMPTS the SigninSession is deleted and 429 is returned.
+// Captcha replay cap: hCaptcha tokens are one-shot, so retrying the
+// same payload after Riot replies need_captcha is pointless. The UI is
+// expected to produce a FRESH token on each replay; this route counts
+// how many need_captcha replies we've seen on this signinToken and
+// bails out after MAX_CAPTCHA_REPLAYS so a broken challenge chain
+// cannot loop forever.
+//
+// Fail cap: a separate FailureCounter keyed on signinToken counts
+// every Riot 4xx (auth_failure + rate_limited) across /captcha and
+// /mfa. After MAX_MFA_ATTEMPTS the SigninSession is deleted and 429
+// is returned.
 
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
@@ -16,6 +26,9 @@ import {
   recordMfaFailure,
   clearMfaFailures,
   MAX_MFA_ATTEMPTS,
+  recordCaptchaReplay,
+  clearCaptchaReplays,
+  MAX_CAPTCHA_REPLAYS,
 } from '@/lib/rate-limit';
 import { CookieJar, submitCaptcha, sealBytes, openBytes } from '@/lib/riot';
 import { finalizeReady, type SigninStateBlob } from '@/lib/riot/signin-flow';
@@ -28,6 +41,7 @@ async function failOnce(signinToken: string, now: number): Promise<number> {
   if (count >= MAX_MFA_ATTEMPTS) {
     await prisma.signinSession.delete({ where: { id: signinToken } }).catch(() => {});
     clearMfaFailures(signinToken);
+    clearCaptchaReplays(signinToken);
   }
   return count;
 }
@@ -40,11 +54,13 @@ export async function POST(req: NextRequest): Promise<Response> {
     const body = (await req.json().catch(() => ({}))) as {
       signinToken?: string;
       hcaptchaToken?: string;
+      password?: string;
     };
     const signinToken = (body.signinToken || '').toString();
     const hcaptchaToken = (body.hcaptchaToken || '').toString();
-    if (!signinToken || !hcaptchaToken)
-      throw new HttpError(400, 'signinToken and hcaptchaToken required');
+    const password = (body.password || '').toString();
+    if (!signinToken || !hcaptchaToken || !password)
+      throw new HttpError(400, 'signinToken, hcaptchaToken and password required');
 
     const session = await prisma.signinSession.findUnique({ where: { id: signinToken } });
     if (!session || session.userId !== user.id) throw new HttpError(404, 'signin session not found');
@@ -57,10 +73,6 @@ export async function POST(req: NextRequest): Promise<Response> {
     if (!sitekey) throw new HttpError(409, 'no captcha sitekey on session');
 
     const state = openBytes<SigninStateBlob>(session.cookieJar as Buffer);
-    if (!state.password) {
-      throw new HttpError(409, 'signin session has no credentials on file');
-    }
-    const password = state.password;
     const jar = CookieJar.fromJSON(state.jar);
 
     const result = await submitCaptcha(
@@ -83,6 +95,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       // after the challenge. Keep upstream behaviour: drop the session.
       await prisma.signinSession.delete({ where: { id: session.id } }).catch(() => {});
       clearMfaFailures(signinToken);
+      clearCaptchaReplays(signinToken);
       throw new HttpError(401, result.message || 'invalid credentials');
     }
     if (result.stage === 'rate_limited') {
@@ -99,15 +112,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       throw new HttpError(502, `riot auth error (HTTP ${result.status})`);
     }
 
-    // captcha retries need another /authentication PUT with the same
-    // credentials, so password stays in the blob while the stage is
-    // still 'captcha'. Any transition out of 'captcha' drops it.
-    const nextStateWithPassword: SigninStateBlob = {
-      username: state.username,
-      password,
-      jar: jar.toJSON(),
-    };
-    const nextStateNoPassword: SigninStateBlob = {
+    // Password-less blob — the client re-POSTs the password with each
+    // captcha submit, we never seal it.
+    const nextState: SigninStateBlob = {
       username: state.username,
       jar: jar.toJSON(),
     };
@@ -115,9 +122,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     if (result.stage === 'ok') {
       await prisma.signinSession.delete({ where: { id: session.id } }).catch(() => {});
       clearMfaFailures(signinToken);
+      clearCaptchaReplays(signinToken);
       const { session: next, riotId, puuid } = await finalizeReady(
         user.id,
-        nextStateNoPassword,
+        nextState,
         result.accessToken,
         result.idToken,
         expiresAt,
@@ -131,10 +139,24 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
 
     if (result.stage === 'need_captcha') {
+      // hCaptcha token is one-shot; the one the UI just sent is burned.
+      // Count the replay and, if we're still under the cap, ask the UI
+      // for a fresh token (`freshTokenRequired`). Over the cap, drop
+      // the session and surface a clear error rather than looping.
+      const replays = recordCaptchaReplay(signinToken, now);
+      if (replays >= MAX_CAPTCHA_REPLAYS) {
+        await prisma.signinSession.delete({ where: { id: session.id } }).catch(() => {});
+        clearCaptchaReplays(signinToken);
+        clearMfaFailures(signinToken);
+        throw new HttpError(
+          429,
+          'captcha challenge kept replaying — start over with a fresh sign-in',
+        );
+      }
       const updated = await prisma.signinSession.update({
         where: { id: session.id },
         data: {
-          cookieJar: sealBytes(nextStateWithPassword),
+          cookieJar: sealBytes(nextState),
           captchaSitekey: result.sitekey,
           expiresAt,
         },
@@ -143,16 +165,19 @@ export async function POST(req: NextRequest): Promise<Response> {
         signinToken: updated.id,
         stage: 'need_captcha',
         sitekey: result.sitekey,
+        freshTokenRequired: true,
+        replaysLeft: MAX_CAPTCHA_REPLAYS - replays,
       });
     }
 
-    // need_mfa — password is no longer required: the next PUT uses
-    // type:'multifactor' off the cookie jar, so we drop password here.
+    // need_mfa — captcha chain is done; drop its counter. The next
+    // PUT uses type:'multifactor' off the cookie jar, no password.
+    clearCaptchaReplays(signinToken);
     const updated = await prisma.signinSession.update({
       where: { id: session.id },
       data: {
         stage: 'mfa',
-        cookieJar: sealBytes(nextStateNoPassword),
+        cookieJar: sealBytes(nextState),
         captchaSitekey: null,
         emailHint: result.emailHint || null,
         expiresAt,

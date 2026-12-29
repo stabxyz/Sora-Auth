@@ -20,6 +20,11 @@ type SigninResponse = {
   codeLength?: number;
   riotId?: string;
   puuid?: string;
+  // Set by /api/riot/captcha when Riot replays the captcha challenge:
+  // the hCaptcha token the UI just sent is already burned, so the widget
+  // must produce a fresh one before we PUT /authentication again.
+  freshTokenRequired?: boolean;
+  replaysLeft?: number;
 };
 
 type RiotAccountDto = {
@@ -94,6 +99,12 @@ export default function AddRiotAccount({
   const toast = useToast();
   const captchaBoxRef = useRef<HTMLDivElement | null>(null);
   const captchaIdRef = useRef<string | null>(null);
+  // Password lives only in React state and this ref. The ref lets the
+  // hCaptcha callback (captured at widget-mount time) read the current
+  // password without re-mounting the widget on every keystroke. Nothing
+  // persists outside the component: unmount drops both.
+  const passwordRef = useRef<string>('');
+  passwordRef.current = password;
 
   // ESC closes, except while busy to avoid orphaning a running enroll.
   useEffect(() => {
@@ -207,6 +218,16 @@ export default function AddRiotAccount({
       setErr('signin session missing');
       return;
     }
+    // Password is re-sent with every captcha submit — the server never
+    // persists it, and each hCaptcha token is one-shot, so a fresh PUT
+    // needs both. Read through the ref so the widget's at-mount callback
+    // picks up the current value without the effect re-running.
+    const pw = passwordRef.current;
+    if (!pw) {
+      setErr('password cleared — start over');
+      setStep('auth');
+      return;
+    }
     setBusy(true);
     try {
       const r = await fetch('/api/riot/captcha', {
@@ -215,6 +236,7 @@ export default function AddRiotAccount({
         body: JSON.stringify({
           signinToken,
           hcaptchaToken: token,
+          password: pw,
         }),
       });
       await handleSigninResponse(r);
@@ -268,7 +290,34 @@ export default function AddRiotAccount({
       return;
     }
     if (stage === 'need_captcha' || stage === 'captcha') {
-      if (j.sitekey) setSitekey(j.sitekey);
+      const nextSitekey = j.sitekey ?? sitekey;
+      const sitekeyChanged = !!j.sitekey && j.sitekey !== sitekey;
+      if (sitekeyChanged) {
+        // Sitekey rotated: the mount effect will re-render the widget
+        // with the new key, which also produces a fresh token.
+        setSitekey(j.sitekey!);
+      } else if (j.freshTokenRequired) {
+        // Same sitekey, but the last token was burned on the server.
+        // Reset the widget in-place to coax a fresh solve out of it.
+        const id = captchaIdRef.current;
+        if (id && window.hcaptcha) {
+          try {
+            window.hcaptcha.reset(id);
+          } catch {
+            /* ignore */
+          }
+        }
+        setErr(
+          j.replaysLeft != null
+            ? `verification needs another try (${j.replaysLeft} left)`
+            : 'verification needs another try',
+        );
+      } else if (j.sitekey) {
+        setSitekey(j.sitekey);
+      }
+      // nextSitekey is only read to keep sitekeyChanged's logic honest;
+      // the actual state update happens above. Silence the lint:
+      void nextSitekey;
       setStep('captcha');
       return;
     }
@@ -306,6 +355,10 @@ export default function AddRiotAccount({
       setRiotId(acc.riotId);
       setPushEnabled(acc.pushState === 'registered');
       setPushError(acc.pushLastError ?? null);
+      // Enroll complete — the password has no job left to do. Drop it
+      // from state and the ref before rendering the done screen.
+      setPassword('');
+      passwordRef.current = '';
       setStep('done');
       toast.push({ text: `linked ${acc.riotId}` }, 1800);
       onEnrolled?.();
@@ -330,6 +383,11 @@ export default function AddRiotAccount({
         /* best-effort */
       }
     }
+    // Belt-and-braces: React unmount already drops this state, but clear
+    // it explicitly so a long async cancel can't leave the password
+    // reachable through the ref for an extra tick.
+    setPassword('');
+    passwordRef.current = '';
     onClose();
   }
 

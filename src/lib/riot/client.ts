@@ -266,42 +266,22 @@ export async function submitCaptcha(
   sitekey: string,
   captchaToken: string,
 ): Promise<SignInResult> {
-  // FILL: Riot captcha payload shape — Electron build uses the space-
-  // delimited `hcaptcha <sitekey> <token>` form; some tenants want the
-  // nested `{ hcaptcha: { key, response } }` form instead. Try space
-  // first; if the server comes back with the SAME captcha challenge,
-  // retry with the object form before surfacing the wall.
-  const baseBody = {
+  // Single-shot: hCaptcha tokens are one-use, so there is exactly one
+  // /authentication PUT per solve. Riot's embedded flow uses the space-
+  // delimited `hcaptcha <sitekey> <token>` form; the RE'd Electron build
+  // ships the same shape. If Riot replays the captcha challenge, the
+  // caller is expected to force the UI to produce a fresh token — a
+  // retry here with the burned token would always fail.
+  const body = {
     type: 'auth' as const,
     username,
     password,
     remember: true,
     language: 'en_US',
-  };
-  const spaceBody = {
-    ...baseBody,
     captcha: `hcaptcha ${sitekey} ${captchaToken}`,
   };
-  const objectBody = {
-    ...baseBody,
-    captcha: { hcaptcha: { key: sitekey, response: captchaToken } },
-  };
-
-  const first = await riotFetch(jar, AUTHENTICATE_URL, { method: 'PUT', body: spaceBody });
-  const firstInterp = interpretAuth(first);
-  if (firstInterp.stage !== 'need_captcha' || firstInterp.sitekey !== sitekey) {
-    console.log('[riot-captcha] space-delimited form accepted');
-    return firstInterp;
-  }
-
-  const second = await riotFetch(jar, AUTHENTICATE_URL, { method: 'PUT', body: objectBody });
-  const secondInterp = interpretAuth(second);
-  if (secondInterp.stage !== 'need_captcha' || secondInterp.sitekey !== sitekey) {
-    console.log('[riot-captcha] nested object form accepted');
-  } else {
-    console.log('[riot-captcha] both forms rejected');
-  }
-  return secondInterp;
+  const r = await riotFetch(jar, AUTHENTICATE_URL, { method: 'PUT', body });
+  return interpretAuth(r);
 }
 
 export async function submitMfaCode(jar: CookieJar, code: string): Promise<SignInResult> {
@@ -469,11 +449,43 @@ export async function disableRiotMobile(
   jar: CookieJar,
   csrf: string,
 ): Promise<{ ok: boolean; status: number; text: string }> {
-  const r = await riotFetch(jar, DISABLE_URL, { method: 'DELETE', csrf });
-  // Riot answers 204 on success; some flows have been observed to answer
-  // 200 with an empty body. Treat either as ok.
-  const ok = r.ok || r.status === 204;
-  return { ok, status: r.status, text: r.text };
+  // Rollback-grade: NEVER throws. The caller is already in a brick-
+  // prevention window — a thrown promise here would defeat the point of
+  // calling us. Any transport failure is reported as ok:false with
+  // status:0, and 404 (factor already gone) is treated as success
+  // because the user's rotated seed is no longer on Riot either way.
+  //
+  // Stale csrf → Riot answers 401/403 on the DELETE. We refresh the csrf
+  // via the account page and retry once before giving up.
+  try {
+    const first = await riotFetch(jar, DISABLE_URL, { method: 'DELETE', csrf });
+    if (first.ok || first.status === 204 || first.status === 404) {
+      return { ok: true, status: first.status, text: first.text };
+    }
+    if (first.status === 401 || first.status === 403) {
+      const fresh = await fetchCsrf(jar).catch(() => null);
+      if (fresh && fresh !== csrf) {
+        try {
+          const second = await riotFetch(jar, DISABLE_URL, { method: 'DELETE', csrf: fresh });
+          const ok2 = second.ok || second.status === 204 || second.status === 404;
+          return { ok: ok2, status: second.status, text: second.text };
+        } catch (e) {
+          return {
+            ok: false,
+            status: 0,
+            text: `disable retry network: ${(e as Error).message || 'unknown'}`,
+          };
+        }
+      }
+    }
+    return { ok: false, status: first.status, text: first.text };
+  } catch (e) {
+    return {
+      ok: false,
+      status: 0,
+      text: `disable network: ${(e as Error).message || 'unknown'}`,
+    };
+  }
 }
 
 export function readSsoCookies(jar: CookieJar): SsoCookies {

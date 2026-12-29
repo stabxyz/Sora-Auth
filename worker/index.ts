@@ -48,6 +48,14 @@ const SUUID_CAP = 500;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 const HEARTBEAT_MS = 60_000;
+// Server-side MCS heartbeat is 5 min. One missed cycle + a safety
+// margin = quiet-threshold before the watchdog decides the stream is
+// dead. If neither a push nor an ON_HEARTBEAT has arrived in this
+// window, the watchdog forces a fresh socket.
+const STALE_ACTIVITY_MS = 6 * 60 * 1000;
+// Expired SigninSession rows are swept at this cadence so stale
+// pending signins (and the Bytes blobs they carry) don't pile up.
+const SIGNIN_SESSION_SWEEP_MS = 60_000;
 // Fallback poll for new RiotAccount rows — the LISTEN/NOTIFY channel is
 // the fast path, this just logs anything the wake-up missed. Override
 // via WORKER_POLL_INTERVAL_SEC. Defaults to 15 s.
@@ -122,6 +130,15 @@ class SharedPushReceiver {
   private connectTimer: NodeJS.Timeout | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private missedHeartbeats = 0;
+  // Seeded true once a live connect() resolves, flipped false on
+  // ON_DISCONNECT, flipped true again on ON_CONNECT/ON_READY. The
+  // underlying Client type exposes no connection-state property, so
+  // the watchdog keys off this flag + lastActivityAt instead.
+  private connected = false;
+  // Updated on ON_HEARTBEAT (library acks/pings) and on every push
+  // received. The passive-signal fallback uses this when the library
+  // emits no state events: a long quiet window = assumed dead socket.
+  private lastActivityAt = 0;
   private readonly persistentIds = new BoundedSet(PERSISTENT_ID_CAP);
   private readonly suuids = new BoundedSet(SUUID_CAP);
   private creds: FcmCredentials | null = null;
@@ -151,6 +168,7 @@ class SharedPushReceiver {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.connected = false;
     if (this.connectTimer) {
       clearTimeout(this.connectTimer);
       this.connectTimer = null;
@@ -198,6 +216,7 @@ class SharedPushReceiver {
     }
 
     this.receiver = receiver;
+    this.connected = false;
 
     receiver.onCredentialsChanged(async ({ newCredentials }) => {
       try {
@@ -211,13 +230,49 @@ class SharedPushReceiver {
     });
 
     receiver.onNotification((envelope) => {
+      // Any decrypted push is proof the stream is live — bump activity
+      // before dispatching so the watchdog can't falsely force-reconnect
+      // during a burst of routed work.
+      this.lastActivityAt = Date.now();
       void this.onPush(envelope);
+    });
+
+    // Connection-state events from @eneris/push-receiver's ClientEvents.
+    // ON_CONNECT fires on raw socket connect; ON_READY fires after the
+    // MCS LoginResponse — the real "stream is up" moment. ON_DISCONNECT
+    // fires on socket close (library then schedules its own retry; we
+    // also schedule ours so a retry wedge is covered either way).
+    // ON_HEARTBEAT fires on every ping and ack — cheap liveness ticker.
+    receiver.on('ON_CONNECT', () => {
+      this.lastActivityAt = Date.now();
+      logInfo('[worker] push receiver socket connected');
+    });
+    receiver.on('ON_READY', () => {
+      this.connected = true;
+      this.missedHeartbeats = 0;
+      this.lastActivityAt = Date.now();
+      logInfo('[worker] push receiver ready');
+    });
+    receiver.on('ON_HEARTBEAT', () => {
+      this.lastActivityAt = Date.now();
+    });
+    receiver.on('ON_DISCONNECT', () => {
+      if (!this.connected && !this.receiver) return;
+      this.connected = false;
+      logErr('[worker] push receiver disconnected', '');
+      // Library will try its own retry via #socketRetry on close, but
+      // that path can wedge (destroys socket mid-retry on some errors).
+      // Tear down our instance and schedule a clean reconnect on our
+      // backoff — belt and suspenders.
+      void this.forceReconnect('on-disconnect');
     });
 
     try {
       await receiver.connect();
       this.backoffMs = BACKOFF_MIN_MS;
       this.missedHeartbeats = 0;
+      this.connected = true;
+      this.lastActivityAt = Date.now();
       // The receiver populates fcmToken once connected. Mirror it to
       // FcmDevice.token in case onCredentialsChanged did not fire with
       // the plaintext token in creds.fcm.token (it will on any fresh
@@ -230,6 +285,7 @@ class SharedPushReceiver {
       );
       this.startHeartbeat();
     } catch (e) {
+      this.connected = false;
       await this.markError('connect-failed', e);
       this.scheduleReconnect();
     }
@@ -237,24 +293,40 @@ class SharedPushReceiver {
 
   private async persistCreds(creds: FcmCredentials): Promise<void> {
     const blob = sealJsonBuffer(creds);
-    const token = creds.fcm?.token || null;
+    const rawToken = creds.fcm?.token;
+    const freshToken =
+      typeof rawToken === 'string' && rawToken.length > 0 ? rawToken : null;
+    // UPDATE path must preserve the stored token when this credentials
+    // emission is missing fcm.token — a resume or installation-token
+    // refresh often arrives without the plaintext FCM token, and
+    // nulling the DB field would unroute every RiotAccount's pushes.
+    // Omit both fields in that case so Prisma keeps prior values.
+    const updateData: {
+      credsCipher: Buffer;
+      token?: string;
+      tokenUpdatedAt?: Date;
+      lastConnectAt: Date;
+      lastError: null;
+    } = {
+      credsCipher: blob,
+      lastConnectAt: new Date(),
+      lastError: null,
+    };
+    if (freshToken !== null) {
+      updateData.token = freshToken;
+      updateData.tokenUpdatedAt = new Date();
+    }
     await prisma.fcmDevice.upsert({
       where: { id: 'singleton' },
       create: {
         id: 'singleton',
         credsCipher: blob,
-        token,
-        tokenUpdatedAt: token ? new Date() : null,
+        token: freshToken,
+        tokenUpdatedAt: freshToken ? new Date() : null,
         lastConnectAt: new Date(),
         lastError: null,
       },
-      update: {
-        credsCipher: blob,
-        token,
-        tokenUpdatedAt: token ? new Date() : undefined,
-        lastConnectAt: new Date(),
-        lastError: null,
-      },
+      update: updateData,
     });
   }
 
@@ -297,8 +369,14 @@ class SharedPushReceiver {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = setInterval(() => {
       if (this.stopped) return;
-      const r = this.receiver as unknown as { isConnected?: boolean };
-      const alive = typeof r?.isConnected === 'boolean' ? r.isConnected : true;
+      if (!this.receiver) return;
+      const now = Date.now();
+      const quietFor = now - this.lastActivityAt;
+      // Alive if the flag is set AND the stream has produced a push or
+      // heartbeat recently. Either leg failing bumps missedHeartbeats;
+      // two consecutive misses (2 * HEARTBEAT_MS of silence or a
+      // disconnect flag that never cleared) forces a fresh socket.
+      const alive = this.connected && quietFor < STALE_ACTIVITY_MS;
       if (alive) {
         this.missedHeartbeats = 0;
         return;
@@ -306,7 +384,10 @@ class SharedPushReceiver {
       this.missedHeartbeats++;
       if (this.missedHeartbeats >= 2) {
         this.missedHeartbeats = 0;
-        void this.forceReconnect('heartbeat-dead');
+        const reason = this.connected
+          ? `stale-activity:${Math.floor(quietFor / 1000)}s`
+          : 'flag-disconnected';
+        void this.forceReconnect(reason);
       }
     }, HEARTBEAT_MS);
   }
@@ -316,6 +397,7 @@ class SharedPushReceiver {
     logErr('[worker] force reconnect', reason);
     const r = this.receiver;
     this.receiver = null;
+    this.connected = false;
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
@@ -589,11 +671,33 @@ async function main(): Promise<void> {
     })().catch((e) => logErr('[worker] poll outer', e));
   }, POLL_FALLBACK_MS);
 
+  // Expired SigninSession sweeper. Signin flows seed a row with a
+  // short-lived expiresAt for each MFA/captcha step; abandoned flows
+  // leave behind the row (plus its encrypted cookieJar/accessToken
+  // Bytes blobs). Run every 60 s, delete anything past expiresAt, log
+  // only when the sweep actually removed rows.
+  const signinSessionSweeper = setInterval(() => {
+    (async () => {
+      if (shuttingDown) return;
+      try {
+        const res = await prisma.signinSession.deleteMany({
+          where: { expiresAt: { lt: new Date() } },
+        });
+        if (res.count > 0) {
+          logInfo(`[worker] signinSession sweep: deleted ${res.count}`);
+        }
+      } catch (e) {
+        logErr('[worker] signinSession sweep', e);
+      }
+    })().catch((e) => logErr('[worker] signinSession sweep outer', e));
+  }, SIGNIN_SESSION_SWEEP_MS);
+
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     logInfo(`[worker] ${signal} received, draining`);
     clearInterval(pollTimer);
+    clearInterval(signinSessionSweeper);
     if (closeListener) {
       try {
         await closeListener();

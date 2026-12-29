@@ -3,13 +3,13 @@
 // off the cookie jar so the stored token is the long-lived one the enroll
 // step needs, then persist a 'ready' SigninSession row.
 //
-// Password handling: SigninStateBlob.password is kept only while the
-// sign-in sits at stage:'auth' or stage:'captcha' (captcha retries need
-// another /authentication PUT with the same credentials). As soon as the
-// state transitions to 'mfa' or 'ready' the password is dropped from the
-// sealed blob — MFA submit uses the cookie jar's session and the final
-// enroll step reaches Riot entirely with the minted bearer, so there is
-// no reason to keep plaintext credentials alive for the full TTL.
+// Password handling: SigninStateBlob NEVER carries the password. The
+// password is POSTed on /api/riot/signin, used once for the initial
+// /authentication PUT, and immediately discarded. If Riot answers with
+// a captcha challenge the UI re-POSTs the password alongside the
+// captcha token on /api/riot/captcha — the route uses it once and
+// discards it again, so no plaintext credential is ever sealed into a
+// SigninSession row at any stage of the flow.
 
 import { prisma } from '@/lib/db';
 import {
@@ -24,9 +24,6 @@ import {
 
 export interface SigninStateBlob {
   username: string;
-  // password is present while the flow still needs it (auth, captcha);
-  // dropped once we advance to mfa or ready.
-  password?: string;
   jar: CookieRecord[];
 }
 

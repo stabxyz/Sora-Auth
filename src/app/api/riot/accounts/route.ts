@@ -12,24 +12,52 @@
 // Enroll contract — NEVER brick an account:
 //
 //   Riot rotates the TOTP seed the moment /mfa/v2/factors/riotmobile/enable
-//   lands. If we crash between that call and the vault INSERT, the user has
-//   no row to look at AND a mobile authenticator they can't produce codes
-//   for — a permanent brick until they factory-reset the factor on Riot's
-//   security page. So the row goes in FIRST:
+//   lands. From that point until we've persisted the seed in the vault, any
+//   crash or thrown error is a BRICK: Riot has a seed we don't, the user's
+//   mobile authenticator is cycling codes nobody can match.
 //
-//     1. enableRiotMobile()                 → rotate the seed on Riot
-//     2. prisma.riotAccount.create()        → provisional row, pushState='verifying'
-//     3. verifyRiotMobile()                 → on fail, mark 'failed', return a
-//                                              recoverable error and keep the row
-//     4. readSsoCookies() + update          → non-fatal, stamp whatever jar gave us
-//     5. registerMpsDevice() + update       → on fail, mark 'failed' but return
-//                                              the account (register-push retries)
-//     6. pushState → 'registered' on success
+//   Rollback semantics (ordered, every hop maps to a well-defined state):
 //
-//   Any failure at 3-5 leaves pushState in 'verifying' or 'failed' with
-//   pushLastError set. The UI can call POST /api/riot/accounts/[id]/finish-enroll
-//   to resume from the stored seed + bearer, or DELETE /api/riot/accounts/[id]?revoke=1
-//   to drop the row AND tell Riot to disable the factor.
+//     a. Fail fast BEFORE enable: decrypt sealed blobs (openBytes), load the
+//        cookie jar, resolve csrf. Any throw here leaves Riot untouched —
+//        no seed rotation, no row, no brick.
+//     b. enableRiotMobile() rotates the seed on Riot.
+//     c. Immediately on return (same tick, no other awaits in between):
+//          · ok:true + valid base32 secret → try to persist the provisional
+//            row with 3 retries at 500 ms backoff. If every retry fails,
+//            call disableRiotMobile() to undo on Riot and return 502 with
+//            the brick-prevented message.
+//          · ok:true + missing/invalid secret (schema drift, empty body) →
+//            treat exactly like a failed enable: disableRiotMobile() best-
+//            effort, return 502 "rolled back".
+//          · ok:false → no rollback needed; Riot didn't rotate.
+//     d. Row persisted → verifyRiotMobile. On fail: mark pushState='failed',
+//        return 502 { requiresFinish:true }. Row stays so finish-enroll can
+//        resume (seed is already in the vault).
+//     e. Capture SSO cookies and stamp onto the row. On DB-update fail:
+//        pushState='failed', 502 { requiresFinish:true }.
+//     f. waitForSharedFcmToken + registerMpsDevice. On fail: pushState=
+//        'failed', 502 { requiresFinish:true }.
+//     g. pushState='registered' (or 'disabled' on deploys with no FCM
+//        identity), return 200 { account }.
+//
+//   Integration test notes — the invariants to assert at every seam:
+//
+//     · No code path can leave Riot with a rotated seed AND no RiotAccount
+//       row for that puuid. Equivalent: if provisional insert fails after
+//       retries, the response is 502 AND disableRiotMobile() was attempted.
+//     · After step c, the vault owns the seed. Any failure at d/e/f leaves
+//       a row with pushState in {'verifying','failed'}; finish-enroll and
+//       DELETE?revoke=1 both work against those rows.
+//     · mintRitoplus() runs post-enable but inside the rollback window; if
+//       it throws (network, timeout) the stored access token is used as the
+//       bearer and the row is still created — the mint never bricks.
+//     · disableRiotMobile() is idempotent: 404 (already gone) counts as
+//       success, stale csrf gets refreshed and retried once.
+//     · Any failure at 3-5 leaves pushState in 'verifying' or 'failed' with
+//       pushLastError set. The UI can call POST /api/riot/accounts/[id]/finish-enroll
+//       to resume from the stored seed + bearer, or DELETE /api/riot/accounts/[id]?revoke=1
+//       to drop the row AND tell Riot to disable the factor.
 
 import { NextRequest } from 'next/server';
 import type { RiotAccount, Prisma } from '@prisma/client';
@@ -41,6 +69,7 @@ import {
   openBytes,
   sealBytes,
   enableRiotMobile,
+  disableRiotMobile,
   verifyRiotMobile,
   mintRitoplus,
   fetchCsrf,
@@ -99,6 +128,19 @@ function splitRiotId(id: string): [string, string] {
   return [id.slice(0, i), id.slice(i + 1)];
 }
 
+// RFC 4648 base32 alphabet. Riot Mobile seeds are 32-char base32; anything
+// shorter than 16 or outside the alphabet is schema drift and treated as
+// a missing secret (triggers the rollback path).
+function isValidBase32Secret(s: string | null | undefined): s is string {
+  if (!s || typeof s !== 'string') return false;
+  if (s.length < 16) return false;
+  return /^[A-Z2-7]+=*$/.test(s);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function GET(): Promise<Response> {
   try {
     const user = await requireUser();
@@ -128,6 +170,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     if (!signinToken) throw new HttpError(400, 'signinToken required');
     const deviceLabel = ((body.device || '').toString().trim() || randomDeviceName()).slice(0, 80);
 
+    // ── a) Fail fast BEFORE touching Riot ────────────────────────────────
+    //
+    // Every prereq must be present and decrypted here. Anything that could
+    // throw (DB lookup, seal open, JSON parse, csrf fetch) runs before
+    // enableRiotMobile() so a throw leaves Riot's state untouched.
+
     const session = await prisma.signinSession.findUnique({ where: { id: signinToken } });
     if (!session || session.userId !== user.id)
       throw new HttpError(404, 'signin session not found');
@@ -138,6 +186,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     if (!session.accessToken) throw new HttpError(409, 'signin session missing access token');
     if (!session.puuid || !session.riotId)
       throw new HttpError(409, 'signin session missing identity');
+    if (!session.cookieJar) throw new HttpError(409, 'signin session missing cookie jar');
 
     // Guard: refuse if this puuid is already represented in the vault.
     const already = await prisma.riotAccount.findUnique({ where: { puuid: session.puuid } });
@@ -163,56 +212,118 @@ export async function POST(req: NextRequest): Promise<Response> {
       throw new HttpError(409, 'this Riot account is already in your vault');
     }
 
+    // Decrypt sealed blobs. openBytes throws on a corrupt seal; that's a
+    // pre-enable failure — Riot is untouched, safe to bail.
     const state = openBytes<SigninStateBlob>(session.cookieJar as Buffer);
     const access = openBytes<AccessBlob>(session.accessToken as Buffer);
     const jar = CookieJar.fromJSON(state.jar);
     const csrf = session.csrfToken || (await fetchCsrf(jar));
     if (!csrf) throw new HttpError(502, 'could not read csrf token from account page');
 
-    // ── 1) rotate the seed on Riot ───────────────────────────────────────
+    const puuid = session.puuid;
+    const riotId = session.riotId;
+
+    // ── b) Rotate the seed on Riot ───────────────────────────────────────
+    //
+    // From this line forward, until the row is persisted, every throw
+    // must be wrapped and map to a disableRiotMobile() rollback.
+
     const en = await enableRiotMobile(jar, csrf);
-    if (!en.ok || !en.secret) {
-      // Never created a row: safe to bail. Riot's state did not change.
-      throw new HttpError(502, `riotmobile enable failed (HTTP ${en.status})`);
+
+    if (!en.ok) {
+      // Riot rejected the enable call — the seed did NOT rotate, no
+      // rollback needed, no row to write.
+      throw new HttpError(
+        502,
+        `riotmobile enable failed (HTTP ${en.status})${en.text ? `: ${en.text.slice(0, 160)}` : ''}`,
+      );
+    }
+
+    // ── c) Enable returned ok — persist or roll back ─────────────────────
+
+    if (!isValidBase32Secret(en.secret)) {
+      // Riot answered 200 with no (or garbage) secret. Schema drift or an
+      // empty body — treat as a failed enable and best-effort undo on
+      // Riot so the user's mobile authenticator isn't stuck at a rotated
+      // seed we can't produce codes for.
+      await disableRiotMobile(jar, csrf).catch(() => {});
+      throw new HttpError(
+        502,
+        'Riot returned ok but no secret; rolled back. Please try again.',
+      );
     }
     const seed = en.secret;
 
-    // Pick a bearer for verify. Prefer a freshly minted ritoplus token (the
-    // one captured at auth-time can be rejected because Riot binds it to
-    // the embedded flow); fall back to the stored one if the mint fails.
-    const minted = await mintRitoplus(jar);
+    // Mint a fresh ritoplus bearer for verify. Wrapped so a network
+    // throw here can't brick the account — the stored bearer is the
+    // fallback.
+    let minted: { accessToken: string; idToken: string } | null = null;
+    try {
+      minted = await mintRitoplus(jar);
+    } catch {
+      minted = null;
+    }
     const bearer = minted?.accessToken || access.accessToken;
     const bearerId = minted?.idToken || access.idToken;
 
-    // ── 2) write the provisional row BEFORE anything else can fail ──────
-    //
-    // Seeding ssoCookies with an empty object is fine: finish-enroll and
-    // the revoke path both tolerate missing SSO (they skip the mint). The
-    // bearer gets sealed too, so finish-enroll has something to retry
-    // verify with even if the signin session is gone.
-    const provisionalData: Prisma.RiotAccountUncheckedCreateInput = {
-      userId: user.id,
-      riotId: session.riotId,
-      puuid: session.puuid,
-      device: deviceLabel,
-      accessToken: sealBytes(bearer),
-      refreshToken: bearerId ? sealBytes(bearerId) : null,
-      ssoCookies: sealBytes({} as SsoCookies),
-      totpSecret: sealBytes(seed),
-      csrfToken: csrf,
-      pushState: 'verifying',
-      pushLastError: null,
-    };
-    const provisional = await prisma.riotAccount.create({ data: provisionalData });
+    // Persist the provisional row. 3 retries at 500 ms backoff covers
+    // transient Prisma pool exhaustion, a GC pause that misses the
+    // query deadline, or a flapping Postgres connection. Every retry
+    // path is bounded; if every attempt fails, Riot gets a rollback
+    // DELETE and the user hears about it.
+    let provisional: RiotAccount | null = null;
+    let lastCreateErr: unknown = null;
+    try {
+      const provisionalData: Prisma.RiotAccountUncheckedCreateInput = {
+        userId: user.id,
+        riotId,
+        puuid,
+        device: deviceLabel,
+        accessToken: sealBytes(bearer),
+        refreshToken: bearerId ? sealBytes(bearerId) : null,
+        ssoCookies: sealBytes({} as SsoCookies),
+        totpSecret: sealBytes(seed),
+        csrfToken: csrf,
+        pushState: 'verifying',
+        pushLastError: null,
+      };
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          provisional = await prisma.riotAccount.create({ data: provisionalData });
+          break;
+        } catch (e) {
+          lastCreateErr = e;
+          if (attempt < 2) await sleep(500);
+        }
+      }
+    } catch (e) {
+      // sealBytes or anything synchronous in the data builder threw.
+      lastCreateErr = e;
+    }
 
-    // ── 3) verify the TOTP off the freshly rotated seed ─────────────────
+    if (!provisional) {
+      // Could not persist after retries. Riot has a seed we don't —
+      // disable the factor so the user's mobile authenticator returns
+      // to its prior state, then surface a human-readable 502.
+      await disableRiotMobile(jar, csrf).catch(() => {});
+      console.error('[enroll] provisional row insert failed after 3 retries', lastCreateErr);
+      throw new HttpError(
+        502,
+        "Riot seed rotated but we couldn't persist — your Riot Mobile app is back to its prior state. Please try again.",
+      );
+    }
+
+    // ── d) Verify the TOTP off the freshly rotated seed ──────────────────
+
     const vr = await verifyRiotMobile(jar, bearer, seed, deviceLabel);
     if (!vr.ok) {
       const errMsg = `verify HTTP ${vr.status}${vr.text ? `: ${vr.text.slice(0, 160)}` : ''}`;
-      const updated = await prisma.riotAccount.update({
-        where: { id: provisional.id },
-        data: { pushState: 'failed', pushLastError: errMsg },
-      });
+      const updated = await prisma.riotAccount
+        .update({
+          where: { id: provisional.id },
+          data: { pushState: 'failed', pushLastError: errMsg },
+        })
+        .catch(() => provisional as RiotAccount);
       return Response.json(
         {
           error:
@@ -225,18 +336,38 @@ export async function POST(req: NextRequest): Promise<Response> {
       );
     }
 
-    // ── 4) capture SSO cookies so push re-registration can mint tokens ──
+    // ── e) Capture SSO cookies so push re-registration can mint tokens ───
     //
-    // Non-fatal: readSsoCookies pulls from an in-memory jar and never
-    // throws. If the jar is missing a cookie, the row keeps the empty
-    // placeholder and register-push flips to pushState='expired' later.
-    const sso = readSsoCookies(jar);
-    await prisma.riotAccount.update({
-      where: { id: provisional.id },
-      data: { ssoCookies: sealBytes(sso as Record<string, string>) },
-    });
+    // readSsoCookies pulls from an in-memory jar and never throws. The
+    // UPDATE itself can throw (DB flap); on throw, mark the row 'failed'
+    // and bail — finish-enroll will stamp the SSO when it retries.
 
-    // ── 5) register the push device with MPS ────────────────────────────
+    const sso = readSsoCookies(jar);
+    try {
+      await prisma.riotAccount.update({
+        where: { id: provisional.id },
+        data: { ssoCookies: sealBytes(sso as Record<string, string>) },
+      });
+    } catch (e) {
+      const errMsg = `sso update failed: ${(e as Error).message || 'unknown'}`;
+      const updated = await prisma.riotAccount
+        .update({
+          where: { id: provisional.id },
+          data: { pushState: 'failed', pushLastError: errMsg },
+        })
+        .catch(() => provisional as RiotAccount);
+      return Response.json(
+        {
+          error:
+            'Could not stamp SSO cookies on the enrolled row. The seed is persisted — call finish-enroll to resume.',
+          account: serialize(updated),
+          requiresFinish: true,
+        },
+        { status: 502 },
+      );
+    }
+
+    // ── f) Register the push device with MPS ─────────────────────────────
     //
     // Under the shared-receiver model, every RiotAccount on this deploy
     // hands Riot the SAME FCM token — the one the worker owns in the
@@ -244,6 +375,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     // account's pushes to this token". No per-account FCM credentials
     // are minted or stored; the puuid in the push payload is what
     // disambiguates at receive time.
+
     let pushState = 'pending';
     let pushLastError: string | null = null;
     let pushLastSyncAt: Date | null = null;
@@ -253,23 +385,54 @@ export async function POST(req: NextRequest): Promise<Response> {
       // first boot. On a warm deploy the first call returns instantly.
       const fcmToken = await waitForSharedFcmToken(15_000);
       if (!fcmToken) {
-        pushState = 'failed';
-        pushLastError = 'fcm service not ready (worker boot timeout)';
-      } else {
-        const regToken = minted?.accessToken || bearer;
-        const reg = await registerMpsDevice(regToken, fcmToken);
-        if (reg.ok || reg.status === 204) {
-          pushState = 'registered';
-          pushLastSyncAt = new Date();
-        } else {
-          pushState = 'failed';
-          pushLastError = `MPS HTTP ${reg.status}${reg.text ? `: ${reg.text.slice(0, 160)}` : ''}`;
-        }
+        const errMsg = 'fcm service not ready (worker boot timeout)';
+        const updated = await prisma.riotAccount
+          .update({
+            where: { id: provisional.id },
+            data: { pushState: 'failed', pushLastError: errMsg },
+          })
+          .catch(() => provisional as RiotAccount);
+        return Response.json(
+          {
+            error:
+              'Push service not ready — the account is enrolled but needs finish-enroll to register the device.',
+            account: serialize(updated),
+            requiresFinish: true,
+          },
+          { status: 502 },
+        );
       }
+      const regToken = minted?.accessToken || bearer;
+      const reg = await registerMpsDevice(regToken, fcmToken);
+      if (!(reg.ok || reg.status === 204)) {
+        const errMsg = `MPS HTTP ${reg.status}${reg.text ? `: ${reg.text.slice(0, 160)}` : ''}`;
+        const updated = await prisma.riotAccount
+          .update({
+            where: { id: provisional.id },
+            data: { pushState: 'failed', pushLastError: errMsg },
+          })
+          .catch(() => provisional as RiotAccount);
+        return Response.json(
+          {
+            error:
+              `MPS rejected device registration (HTTP ${reg.status}) — finish-enroll will retry.`,
+            account: serialize(updated),
+            requiresFinish: true,
+          },
+          { status: 502 },
+        );
+      }
+      pushState = 'registered';
+      pushLastSyncAt = new Date();
     } else {
+      // Deploy has no FCM identity — the row still works for manual
+      // TOTP; push just isn't available here. Not a brick, not a
+      // failure — a normal terminal state.
       pushState = 'disabled';
       pushLastError = 'push identity not configured on this deploy';
     }
+
+    // ── g) Finalize the row and return 200 ───────────────────────────────
 
     const finalAccess = minted?.accessToken || bearer;
     const finalId = minted?.idToken || bearerId;

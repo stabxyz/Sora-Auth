@@ -144,6 +144,62 @@ export function clearMfaFailures(signinToken: string): void {
   mfaStore.delete(signinToken);
 }
 
+// -----------------------------------------------------------------------
+// Captcha replay counter.
+//
+// hCaptcha tokens are one-shot: once Riot consumes one, it can't be
+// re-sent against the same challenge. If Riot replays `need_captcha`
+// after a solve, the UI has to produce a fresh token. We cap how many
+// replays we tolerate on a single signinToken so a broken challenge
+// chain can't loop indefinitely. Independent of MfaFailures: a replay
+// is not an auth failure, it's Riot refusing to move on.
+// -----------------------------------------------------------------------
+
+export const MAX_CAPTCHA_REPLAYS = 3;
+
+type CaptchaEntry = { replays: number; firstReplayAt: number };
+type CaptchaStore = Map<string, CaptchaEntry>;
+
+const cg = globalThis as unknown as { __saCaptchaReplayStore?: CaptchaStore };
+if (!cg.__saCaptchaReplayStore) cg.__saCaptchaReplayStore = new Map();
+const captchaStore = cg.__saCaptchaReplayStore;
+
+const CAPTCHA_WINDOW_MS = 15 * 60_000;
+
+function captchaPruneIfNeeded(): void {
+  if (captchaStore.size <= MAX_STORE_ENTRIES) return;
+  const now = Date.now();
+  for (const [k, v] of captchaStore) {
+    if (now > v.firstReplayAt + CAPTCHA_WINDOW_MS) captchaStore.delete(k);
+  }
+  if (captchaStore.size <= MAX_STORE_ENTRIES) return;
+  const over = captchaStore.size - MAX_STORE_ENTRIES;
+  let dropped = 0;
+  for (const k of captchaStore.keys()) {
+    if (dropped >= over) break;
+    captchaStore.delete(k);
+    dropped++;
+  }
+}
+
+// Record one replay against `signinToken`. Returns the resulting count.
+// Caller compares against MAX_CAPTCHA_REPLAYS before deciding to bail.
+export function recordCaptchaReplay(signinToken: string, now: number): number {
+  captchaPruneIfNeeded();
+  const prev = captchaStore.get(signinToken);
+  if (!prev || now > prev.firstReplayAt + CAPTCHA_WINDOW_MS) {
+    captchaStore.set(signinToken, { replays: 1, firstReplayAt: now });
+    return 1;
+  }
+  const next = prev.replays + 1;
+  captchaStore.set(signinToken, { replays: next, firstReplayAt: prev.firstReplayAt });
+  return next;
+}
+
+export function clearCaptchaReplays(signinToken: string): void {
+  captchaStore.delete(signinToken);
+}
+
 export function clientIp(req: {
   headers: { get: (name: string) => string | null };
 }): string {

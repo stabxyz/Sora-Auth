@@ -6,6 +6,14 @@
 //   stage:"auth_failure" → 401
 // All intermediate state is encrypted into SigninSession.cookieJar.
 //
+// Password handling: the password POSTed here is consumed exactly once
+// for the initial /authentication PUT, then dropped. The sealed
+// SigninSession blob holds username + cookie jar only. If Riot replies
+// with a captcha challenge the UI re-POSTs the password alongside the
+// captcha token on /api/riot/captcha, which uses it once and discards
+// it again — a user who walks away mid-captcha never leaves a
+// decryptable password in the database for the TTL window.
+//
 // Per-user rate-limit: 5 attempts / 10 min window; backs off through the
 // shared rate-limit tiers once over the threshold.
 
@@ -60,13 +68,15 @@ export async function POST(req: NextRequest): Promise<Response> {
       throw new HttpError(502, `riot auth error (HTTP ${result.status})`);
     }
 
-    const state: SigninStateBlob = { username, password, jar: jar.toJSON() };
+    // The password has already been POSTed to Riot: drop it from the
+    // in-memory blob here so no branch below can accidentally seal it.
+    const baseState: SigninStateBlob = { username, jar: jar.toJSON() };
     const expiresAt = new Date(now + SIGNIN_TTL_MS);
 
     if (result.stage === 'ok') {
       const { session, riotId, puuid } = await finalizeReady(
         user.id,
-        state,
+        baseState,
         result.accessToken,
         result.idToken,
         expiresAt,
@@ -81,13 +91,13 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
 
     if (result.stage === 'need_captcha') {
-      // captcha retry needs another /authentication PUT with the same
-      // credentials, so password rides along for this stage.
+      // Password-less blob: captcha retry re-POSTs the password from
+      // the client, so nothing decryptable sits in the row's TTL window.
       const session = await prisma.signinSession.create({
         data: {
           userId: user.id,
           stage: 'captcha',
-          cookieJar: sealBytes(state),
+          cookieJar: sealBytes(baseState),
           captchaSitekey: result.sitekey,
           expiresAt,
         },
@@ -99,17 +109,13 @@ export async function POST(req: NextRequest): Promise<Response> {
       });
     }
 
-    // need_mfa — the next step is a type:'multifactor' PUT that uses
-    // the cookie jar's session, not the password. Drop it from the blob.
-    const mfaState: SigninStateBlob = {
-      username,
-      jar: jar.toJSON(),
-    };
+    // need_mfa — next PUT uses type:'multifactor' off the cookie jar,
+    // not the password. Same password-less blob applies.
     const session = await prisma.signinSession.create({
       data: {
         userId: user.id,
         stage: 'mfa',
-        cookieJar: sealBytes(mfaState),
+        cookieJar: sealBytes(baseState),
         emailHint: result.emailHint || null,
         expiresAt,
       },
