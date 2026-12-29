@@ -6,6 +6,8 @@ type SavePayload = {
   username?: string;
   password?: string;
   region?: ValorantRegion;
+  rank?: string;
+  rr?: number | null;
 };
 
 const REGIONS: ValorantRegion[] = ['na', 'eu', 'ap', 'kr', 'latam', 'br'];
@@ -28,16 +30,23 @@ export default function RenameDialog({
   const [username, setUsername] = useState(initialPayload?.username ?? '');
   const [password, setPassword] = useState(initialPayload?.password ?? '');
   const [region, setRegion] = useState<ValorantRegion>(initialPayload?.region ?? 'na');
+  const [rank, setRank] = useState(initialPayload?.rank ?? '');
+  const [rr, setRr] = useState<string>(
+    typeof initialPayload?.rr === 'number' ? String(initialPayload.rr) : '',
+  );
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function save() {
     setBusy(true);
     try {
+      const rrNum = rr.trim() === '' ? null : Number.parseInt(rr, 10);
       await onSave(label.trim(), issuer.trim(), {
         username: username.trim(),
         password,
         region,
+        rank: rank.trim(),
+        rr: Number.isFinite(rrNum) ? rrNum : null,
       });
       onClose();
     } finally {
@@ -125,6 +134,31 @@ export default function RenameDialog({
                 </option>
               ))}
             </select>
+          </div>
+          <div className="grid grid-cols-[1fr_96px] gap-2">
+            <div>
+              <label className="block text-xs text-ink-3 mb-1.5 uppercase tracking-wider">
+                rank
+              </label>
+              <input
+                className="input"
+                placeholder="Immortal 2"
+                value={rank}
+                onChange={(e) => setRank(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-ink-3 mb-1.5 uppercase tracking-wider">
+                rr
+              </label>
+              <input
+                className="input"
+                type="number"
+                placeholder="74"
+                value={rr}
+                onChange={(e) => setRr(e.target.value)}
+              />
+            </div>
           </div>
         </div>
         <div className="mt-6 flex gap-2 justify-end">

@@ -29,6 +29,13 @@ export async function GET(req: NextRequest): Promise<Response> {
     if (hit && now - hit.at < CACHE_TTL_MS) {
       return Response.json(hit.body, { status: hit.status });
     }
+    const apiKey = process.env.HENRIKDEV_API_KEY;
+    if (!apiKey) {
+      return Response.json(
+        { error: 'rank lookup not configured' },
+        { status: 503 },
+      );
+    }
     const url = `https://api.henrikdev.xyz/valorant/v3/mmr/${encodeURIComponent(region)}/pc/${encodeURIComponent(name)}/${encodeURIComponent(tag)}`;
     let upstream: Response;
     try {
@@ -36,6 +43,7 @@ export async function GET(req: NextRequest): Promise<Response> {
         headers: {
           'accept': 'application/json',
           'user-agent': 'sora-auth-vault/1.0',
+          'Authorization': apiKey,
         },
       });
     } catch {

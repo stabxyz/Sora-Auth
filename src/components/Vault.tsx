@@ -146,6 +146,8 @@ export default function Vault({
       username?: string;
       password?: string;
       region?: VaultPayload['region'];
+      rank?: string;
+      rr?: number | null;
     },
   ) {
     const body: {
@@ -158,6 +160,13 @@ export default function Vault({
       const u = edit.username ?? row.payload.username ?? '';
       const p = edit.password ?? row.payload.password ?? '';
       const region = edit.region ?? row.payload.region;
+      const rank = edit.rank ?? row.payload.rank ?? '';
+      const rrVal =
+        edit.rr === undefined
+          ? row.payload.rr
+          : edit.rr === null
+            ? undefined
+            : edit.rr;
       const nextPayload: VaultPayload = {
         secret: row.payload.secret,
         digits: row.payload.digits,
@@ -169,13 +178,15 @@ export default function Vault({
         ...(u ? { username: u } : {}),
         ...(p ? { password: p } : {}),
         ...(region ? { region } : {}),
-        ...(row.payload.rank ? { rank: row.payload.rank } : {}),
-        ...(typeof row.payload.rr === 'number' ? { rr: row.payload.rr } : {}),
+        ...(rank ? { rank } : {}),
+        ...(typeof rrVal === 'number' && Number.isFinite(rrVal) ? { rr: rrVal } : {}),
       };
       const sameUser = (row.payload.username ?? '') === u;
       const samePass = (row.payload.password ?? '') === p;
       const sameRegion = (row.payload.region ?? undefined) === (region ?? undefined);
-      if (!(sameUser && samePass && sameRegion)) {
+      const sameRank = (row.payload.rank ?? '') === rank;
+      const sameRr = (row.payload.rr ?? undefined) === (rrVal ?? undefined);
+      if (!(sameUser && samePass && sameRegion && sameRank && sameRr)) {
         const { cipherB64, ivB64 } = await encryptJSON(encKey, nextPayload);
         body.cipherB64 = cipherB64;
         body.ivB64 = ivB64;
