@@ -7,6 +7,7 @@ import AddAccountDialog from './AddAccountDialog';
 import RenameDialog from './RenameDialog';
 import Trash from './Trash';
 import ImportDialog from './ImportDialog';
+import LoginAttemptModal, { type LoginAttempt } from './LoginAttemptModal';
 import { useToast } from './Toast';
 
 type Row = AccountDto & { payload: VaultPayload | null };
@@ -31,6 +32,7 @@ export default function Vault({
   const [renameFor, setRenameFor] = useState<Row | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [attempt, setAttempt] = useState<LoginAttempt | null>(null);
   const toast = useToast();
 
   useEffect(() => {
@@ -284,6 +286,20 @@ export default function Vault({
             onLock={onLock}
             onLogout={onLogout}
             showAdmin={isAdmin}
+            onPreviewAttempt={() => {
+              const first = visible[0];
+              const tag = first?.label ?? 'yakult#Drnks';
+              setAttempt({
+                id: `preview-${Date.now()}`,
+                accountTag: tag,
+                location: 'Melbourne, Australia',
+                time: new Date().toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: true,
+                }),
+              });
+            }}
           />
         </div>
         <div className="sm:hidden px-5 pb-3 relative">
@@ -375,6 +391,20 @@ export default function Vault({
           onSave={(l, i, edit) => renameSave(renameFor, l, i, edit)}
         />
       ) : null}
+      {attempt ? (
+        <LoginAttemptModal
+          attempt={attempt}
+          onAllow={() => {
+            toast.push({ text: `allowed ${attempt.accountTag}` }, 1500);
+            setAttempt(null);
+          }}
+          onRefuse={() => {
+            toast.push({ text: `refused ${attempt.accountTag}` }, 1500);
+            setAttempt(null);
+          }}
+          onClose={() => setAttempt(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -451,6 +481,7 @@ function Menu(props: {
   onLock: () => void;
   onLogout: () => Promise<void>;
   showAdmin: boolean;
+  onPreviewAttempt: () => void;
 }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -488,6 +519,9 @@ function Menu(props: {
           </MenuItem>
           <MenuItem onClick={() => { setOpen(false); props.onTrash(); }}>
             trash
+          </MenuItem>
+          <MenuItem onClick={() => { setOpen(false); props.onPreviewAttempt(); }}>
+            preview login prompt
           </MenuItem>
           {props.showAdmin ? (
             <>
