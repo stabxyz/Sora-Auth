@@ -2,8 +2,43 @@
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 
+# One image, one Dockerfile CMD, two services.
+#
+# Web service (this is the default when Railway creates the project from
+# the template): leave START_CMD unset / empty. The image runs
+# `prisma db push --accept-data-loss && next start`.
+#
+# Worker service (copy the web service, change the START_CMD env var to
+# "worker", share DATABASE_URL + SESSION_SECRET + RIOT_PUSH_* with the web
+# service): the image runs `node dist-worker/index.js` with no prisma push.
+#
+# Required env vars (both services):
+#   DATABASE_URL                  Postgres connection string (plugin-provided).
+#   SESSION_SECRET                 ≥ 32 bytes; derives the AES vault key — must
+#                                  be identical on web and worker, never rotated
+#                                  without re-encrypting every blob.
+#   RIOT_PUSH_PROJECT_ID           Firebase project id of Riot Mobile.
+#   RIOT_PUSH_APP_ID               Firebase app id.
+#   RIOT_PUSH_API_KEY              Firebase Web API key.
+#   RIOT_PUSH_SENDER_ID            FCM sender id (messagingSenderId).
+#   RIOT_PUSH_BUNDLE_ID            Android package name (com.riotgames.mobile…).
+#   RIOT_PUSH_ANDROID_CERT         SHA-1 of the Android signing cert, hex.
+#
+# Optional env vars:
+#   RIOT_FCM_FIREBASE_CREDS_JSON   JSON blob to override the baked-in Firebase
+#                                   credentials for one-off tenancy; when set
+#                                   the worker uses it in place of the RIOT_PUSH_*
+#                                   fields. Leave empty for the default identity.
+#   WORKER_POLL_INTERVAL_SEC       Seconds between DB sweeps that attach/detach
+#                                   FCM listeners for new / deleted RiotAccounts.
+#                                   Default 15.
+#   START_CMD                      "" (web), "worker" (worker), or a raw shell
+#                                   command (escape hatch).
+
 [deploy]
-startCommand = "sh -c 'node node_modules/prisma/build/index.js db push --skip-generate --accept-data-loss && node server.js'"
+# The Dockerfile's CMD already dispatches on START_CMD, so Railway's own
+# start command is left blank — both the web and worker services share this
+# template, and the mode is a plain env var.
 healthcheckPath = "/api/health"
 healthcheckTimeout = 30
 restartPolicyType = "ON_FAILURE"

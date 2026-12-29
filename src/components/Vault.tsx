@@ -8,7 +8,7 @@ import RenameDialog from './RenameDialog';
 import Trash from './Trash';
 import ImportDialog from './ImportDialog';
 import LoginAttemptModal, { type LoginAttempt } from './LoginAttemptModal';
-import RelayDialog from './RelayDialog';
+import RiotAccountsDialog from './RiotAccountsDialog';
 import { useToast } from './Toast';
 
 type Row = AccountDto & { payload: VaultPayload | null };
@@ -34,7 +34,7 @@ export default function Vault({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [attempt, setAttempt] = useState<LoginAttempt | null>(null);
-  const [relayOpen, setRelayOpen] = useState(false);
+  const [riotAccountsOpen, setRiotAccountsOpen] = useState(false);
   const toast = useToast();
 
   useEffect(() => {
@@ -47,7 +47,16 @@ export default function Vault({
           attempt: {
             id: string;
             accountLabel: string;
+            gameName: string | null;
+            tagLine: string | null;
             location: string | null;
+            latitude: number | null;
+            longitude: number | null;
+            ipAddress?: string | null;
+            cluster: string | null;
+            puuid: string | null;
+            suuid: string | null;
+            source: string | null;
             createdAt: string;
           } | null;
         };
@@ -55,16 +64,25 @@ export default function Vault({
         if (!j.attempt) return;
         setAttempt((cur) => {
           if (cur && cur.id === j.attempt!.id) return cur;
-          const created = new Date(j.attempt!.createdAt);
+          const a = j.attempt!;
+          const created = new Date(a.createdAt);
+          const riotIdFromParts =
+            a.gameName && a.tagLine ? `${a.gameName}#${a.tagLine}` : null;
           return {
-            id: j.attempt!.id,
-            accountTag: j.attempt!.accountLabel,
-            location: j.attempt!.location ?? 'Unknown',
+            id: a.id,
+            accountTag: riotIdFromParts ?? a.accountLabel,
+            location: a.location ?? 'Unknown',
             time: created.toLocaleTimeString([], {
               hour: '2-digit',
               minute: '2-digit',
               hour12: true,
             }),
+            gameName: a.gameName,
+            tagLine: a.tagLine,
+            latitude: a.latitude,
+            longitude: a.longitude,
+            ipAddress: a.ipAddress ?? null,
+            cluster: a.cluster,
           };
         });
       } catch {
@@ -327,7 +345,7 @@ export default function Vault({
             onBackup={() => (window.location.href = '/api/backup')}
             onImport={() => setImportOpen(true)}
             onTrash={() => setTrashOpen(true)}
-            onRelay={() => setRelayOpen(true)}
+            onRiotAccounts={() => setRiotAccountsOpen(true)}
             onLock={onLock}
             onLogout={onLogout}
             showAdmin={isAdmin}
@@ -441,7 +459,9 @@ export default function Vault({
           onSave={(l, i, edit) => renameSave(renameFor, l, i, edit)}
         />
       ) : null}
-      {relayOpen ? <RelayDialog onClose={() => setRelayOpen(false)} /> : null}
+      {riotAccountsOpen ? (
+        <RiotAccountsDialog onClose={() => setRiotAccountsOpen(false)} />
+      ) : null}
       {attempt ? (
         <LoginAttemptModal
           attempt={attempt}
@@ -552,7 +572,7 @@ function Menu(props: {
   onBackup: () => void;
   onImport: () => void;
   onTrash: () => void;
-  onRelay: () => void;
+  onRiotAccounts: () => void;
   onLock: () => void;
   onLogout: () => Promise<void>;
   showAdmin: boolean;
@@ -595,11 +615,11 @@ function Menu(props: {
           <MenuItem onClick={() => { setOpen(false); props.onTrash(); }}>
             trash
           </MenuItem>
+          <MenuItem onClick={() => { setOpen(false); props.onRiotAccounts(); }}>
+            riot accounts
+          </MenuItem>
           <MenuItem onClick={() => { setOpen(false); void props.onTestAttempt(); }}>
             fire test login attempt
-          </MenuItem>
-          <MenuItem onClick={() => { setOpen(false); props.onRelay(); }}>
-            authenticator relay
           </MenuItem>
           {props.showAdmin ? (
             <>

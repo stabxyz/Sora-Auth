@@ -6,6 +6,12 @@ export type LoginAttempt = {
   accountTag: string;
   location: string;
   time: string;
+  gameName?: string | null;
+  tagLine?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  ipAddress?: string | null;
+  cluster?: string | null;
 };
 
 export default function LoginAttemptModal({
@@ -39,6 +45,14 @@ export default function LoginAttemptModal({
       setBusy(null);
     }
   }
+
+  const coords = formatCoords(attempt.latitude, attempt.longitude);
+  const mapHref =
+    attempt.latitude != null && attempt.longitude != null
+      ? `https://www.openstreetmap.org/?mlat=${attempt.latitude}&mlon=${attempt.longitude}&zoom=10`
+      : null;
+
+  const riotIdLine = formatRiotId(attempt);
 
   return (
     <div
@@ -84,7 +98,7 @@ export default function LoginAttemptModal({
           >
             Login attempt
           </h2>
-          <p className="mt-1 text-sm text-ink-2 font-medium">{attempt.accountTag}</p>
+          <p className="mt-1 text-sm text-ink-2 font-medium">{riotIdLine}</p>
         </div>
 
         <div
@@ -94,8 +108,41 @@ export default function LoginAttemptModal({
             border: '1px solid var(--border)',
           }}
         >
-          <Row label="LOCATION" value={attempt.location} />
-          <div className="h-px mx-4" style={{ background: 'var(--border)' }} />
+          <Row label="LOCATION" value={attempt.location || 'unknown'} />
+          {coords ? (
+            <>
+              <Divider />
+              <Row
+                label="COORDS"
+                value={coords}
+                trailing={
+                  mapHref ? (
+                    <a
+                      href={mapHref}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] text-accent-soft hover:underline ml-2 shrink-0"
+                    >
+                      map
+                    </a>
+                  ) : null
+                }
+              />
+            </>
+          ) : null}
+          {attempt.ipAddress ? (
+            <>
+              <Divider />
+              <Row label="IP" value={attempt.ipAddress} mono />
+            </>
+          ) : null}
+          {attempt.cluster ? (
+            <>
+              <Divider />
+              <Row label="CLUSTER" value={attempt.cluster} mono />
+            </>
+          ) : null}
+          <Divider />
           <Row label="TIME" value={attempt.time} />
         </div>
 
@@ -130,11 +177,53 @@ export default function LoginAttemptModal({
   );
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+function Row({
+  label,
+  value,
+  trailing,
+  mono,
+}: {
+  label: string;
+  value: string;
+  trailing?: React.ReactNode;
+  mono?: boolean;
+}) {
   return (
-    <div className="flex items-center justify-between px-4 py-3">
-      <span className="text-[11px] tracking-wider text-ink-3 uppercase">{label}</span>
-      <span className="text-sm text-ink-1 font-medium">{value}</span>
+    <div className="flex items-center justify-between px-4 py-3 gap-3">
+      <span className="text-[11px] tracking-wider text-ink-3 uppercase shrink-0">
+        {label}
+      </span>
+      <span
+        className={
+          'text-sm text-ink-1 font-medium truncate text-right ' +
+          (mono ? 'code-font text-xs' : '')
+        }
+        title={value}
+      >
+        {value}
+      </span>
+      {trailing}
     </div>
   );
+}
+
+function Divider() {
+  return <div className="h-px mx-4" style={{ background: 'var(--border)' }} />;
+}
+
+function formatRiotId(a: LoginAttempt): string {
+  if (a.gameName && a.tagLine) return `${a.gameName}#${a.tagLine}`;
+  return a.accountTag;
+}
+
+function formatCoords(lat: number | null | undefined, lon: number | null | undefined): string | null {
+  if (
+    lat == null ||
+    lon == null ||
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lon)
+  ) {
+    return null;
+  }
+  return `${lat.toFixed(3)}, ${lon.toFixed(3)}`;
 }

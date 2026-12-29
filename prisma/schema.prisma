@@ -8,31 +8,34 @@ datasource db {
 }
 
 model User {
-  id          String    @id @default(cuid())
-  email       String    @unique
-  authHashB64 String
-  authSaltB64 String
-  encSaltB64  String
-  relayToken  String?   @unique
-  createdAt   DateTime  @default(now())
-  accounts    Account[]
-  sessions    Session[]
-  attempts    LoginAttempt[]
+  id             String          @id @default(cuid())
+  email          String          @unique
+  authHashB64    String
+  authSaltB64    String
+  encSaltB64     String
+  relayToken     String?         @unique
+  createdAt      DateTime        @default(now())
+  accounts       Account[]
+  sessions       Session[]
+  attempts       LoginAttempt[]
+  riotAccounts   RiotAccount[]
+  signinSessions SigninSession[]
 }
 
 model Account {
-  id         String    @id @default(cuid())
-  userId     String
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  label      String
-  issuer     String    @default("Riot")
-  cipherB64  String
-  ivB64      String
-  pinned     Boolean   @default(false)
-  position   Int
-  deletedAt  DateTime?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
+  id           String        @id @default(cuid())
+  userId       String
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label        String
+  issuer       String        @default("Riot")
+  cipherB64    String
+  ivB64        String
+  pinned       Boolean       @default(false)
+  position     Int
+  deletedAt    DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  riotAccount  RiotAccount?
 
   @@index([userId, deletedAt])
   @@index([userId, pinned, position])
@@ -57,24 +60,88 @@ model AllowedDiscordUser {
 }
 
 model LoginAttempt {
-  id            String    @id @default(cuid())
-  userId        String
-  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  accountLabel  String
-  location      String?
-  source        String?
-  status        String    @default("pending")
-  suuid         String?
-  cluster       String?
-  puuid         String?
-  latitude      Float?
-  longitude     Float?
-  relayHandled  Boolean   @default(false)
-  createdAt     DateTime  @default(now())
-  respondedAt   DateTime?
-  expiresAt     DateTime
+  id             String        @id @default(cuid())
+  userId         String
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  riotAccountId  String?
+  riotAccount    RiotAccount?  @relation(fields: [riotAccountId], references: [id], onDelete: SetNull)
+  accountLabel   String
+  location       String?
+  source         String?
+  status         String        @default("pending")
+  suuid          String?
+  cluster        String?
+  puuid          String?
+  gameName       String?
+  tagLine        String?
+  latitude       Float?
+  longitude      Float?
+  relayHandled   Boolean       @default(false)
+  respondError   String?
+  createdAt      DateTime      @default(now())
+  respondedAt    DateTime?
+  expiresAt      DateTime
 
   @@index([userId, status, createdAt])
   @@index([userId, relayHandled, status])
+  @@index([riotAccountId, status])
+  @@index([expiresAt])
+}
+
+model RiotAccount {
+  id                 String         @id @default(cuid())
+  userId             String
+  user               User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId          String?        @unique
+  account            Account?       @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  riotId             String
+  puuid              String         @unique
+  device             String
+  accessToken        Bytes
+  refreshToken       Bytes?
+  ssoCookies         Bytes
+  fcmAndroidId       Bytes?
+  fcmSecurityToken   Bytes?
+  totpSecret         Bytes
+  riotDeviceToken    Bytes?
+  csrfToken          String?
+  pushState          String         @default("pending")
+  pushLastSyncAt     DateTime?
+  pushLastError      String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  attempts           LoginAttempt[]
+
+  @@index([userId])
+  @@index([pushState])
+}
+
+model FcmDevice {
+  id              String    @id @default("singleton")
+  credsCipher     Bytes
+  token           String?
+  tokenUpdatedAt  DateTime?
+  lastConnectAt  DateTime?
+  lastError       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+model SigninSession {
+  id              String    @id @default(cuid())
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stage           String
+  cookieJar       Bytes
+  emailHint       String?
+  captchaSitekey  String?
+  riotId          String?
+  puuid           String?
+  csrfToken       String?
+  accessToken     Bytes?
+  createdAt       DateTime  @default(now())
+  expiresAt       DateTime
+
+  @@index([userId])
   @@index([expiresAt])
 }
