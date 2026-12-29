@@ -16,6 +16,7 @@ model User {
   createdAt   DateTime  @default(now())
   accounts    Account[]
   sessions    Session[]
+  attempts    LoginAttempt[]
 }
 
 model Account {
@@ -52,4 +53,20 @@ model AllowedDiscordUser {
   addedBy   String?
   role      String   @default("member")
   addedAt   DateTime @default(now())
+}
+
+model LoginAttempt {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountLabel String
+  location     String?
+  source       String?
+  status       String    @default("pending")
+  createdAt    DateTime  @default(now())
+  respondedAt  DateTime?
+  expiresAt    DateTime
+
+  @@index([userId, status, createdAt])
+  @@index([expiresAt])
 }

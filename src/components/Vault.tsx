@@ -36,6 +36,48 @@ export default function Vault({
   const toast = useToast();
 
   useEffect(() => {
+    let alive = true;
+    async function tick() {
+      try {
+        const r = await fetch('/api/login-attempts/pending', { cache: 'no-store' });
+        if (!r.ok) return;
+        const j = (await r.json()) as {
+          attempt: {
+            id: string;
+            accountLabel: string;
+            location: string | null;
+            createdAt: string;
+          } | null;
+        };
+        if (!alive) return;
+        if (!j.attempt) return;
+        setAttempt((cur) => {
+          if (cur && cur.id === j.attempt!.id) return cur;
+          const created = new Date(j.attempt!.createdAt);
+          return {
+            id: j.attempt!.id,
+            accountTag: j.attempt!.accountLabel,
+            location: j.attempt!.location ?? 'Unknown',
+            time: created.toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: true,
+            }),
+          };
+        });
+      } catch {
+        /* swallow — next tick retries */
+      }
+    }
+    tick();
+    const id = setInterval(tick, 3000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     fetch('/api/admin/me', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
@@ -286,19 +328,24 @@ export default function Vault({
             onLock={onLock}
             onLogout={onLogout}
             showAdmin={isAdmin}
-            onPreviewAttempt={() => {
+            onTestAttempt={async () => {
               const first = visible[0];
-              const tag = first?.label ?? 'yakult#Drnks';
-              setAttempt({
-                id: `preview-${Date.now()}`,
-                accountTag: tag,
-                location: 'Melbourne, Australia',
-                time: new Date().toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  hour12: true,
-                }),
-              });
+              const label = first?.label ?? 'yakult#Drnks';
+              try {
+                const r = await fetch('/api/login-attempts/create', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    accountLabel: label,
+                    location: 'Melbourne, Australia',
+                    source: 'test',
+                  }),
+                });
+                if (!r.ok) throw new Error('create failed');
+                toast.push({ text: 'test attempt queued' }, 1500);
+              } catch {
+                toast.push({ text: 'test failed' });
+              }
             }}
           />
         </div>
@@ -394,12 +441,12 @@ export default function Vault({
       {attempt ? (
         <LoginAttemptModal
           attempt={attempt}
-          onAllow={() => {
-            toast.push({ text: `allowed ${attempt.accountTag}` }, 1500);
+          onAllow={async () => {
+            await respondAttempt(attempt.id, 'allow', toast);
             setAttempt(null);
           }}
-          onRefuse={() => {
-            toast.push({ text: `refused ${attempt.accountTag}` }, 1500);
+          onRefuse={async () => {
+            await respondAttempt(attempt.id, 'refuse', toast);
             setAttempt(null);
           }}
           onClose={() => setAttempt(null)}
@@ -474,6 +521,29 @@ function EmptyState({ hasAny }: { hasAny: boolean }) {
   );
 }
 
+async function respondAttempt(
+  id: string,
+  action: 'allow' | 'refuse',
+  toast: ReturnType<typeof useToast>,
+): Promise<void> {
+  try {
+    const r = await fetch(`/api/login-attempts/${id}/respond`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action }),
+    });
+    if (!r.ok) {
+      const j = (await r.json().catch(() => ({ error: 'failed' }))) as {
+        error?: string;
+      };
+      throw new Error(j.error ?? 'failed');
+    }
+    toast.push({ text: action === 'allow' ? 'allowed' : 'refused' }, 1500);
+  } catch (e) {
+    toast.push({ text: `respond: ${String(e)}` });
+  }
+}
+
 function Menu(props: {
   onBackup: () => void;
   onImport: () => void;
@@ -481,7 +551,7 @@ function Menu(props: {
   onLock: () => void;
   onLogout: () => Promise<void>;
   showAdmin: boolean;
-  onPreviewAttempt: () => void;
+  onTestAttempt: () => void | Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -520,8 +590,8 @@ function Menu(props: {
           <MenuItem onClick={() => { setOpen(false); props.onTrash(); }}>
             trash
           </MenuItem>
-          <MenuItem onClick={() => { setOpen(false); props.onPreviewAttempt(); }}>
-            preview login prompt
+          <MenuItem onClick={() => { setOpen(false); void props.onTestAttempt(); }}>
+            fire test login attempt
           </MenuItem>
           {props.showAdmin ? (
             <>
