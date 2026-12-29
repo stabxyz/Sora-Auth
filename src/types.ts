@@ -10,11 +10,18 @@ export type AccountDto = {
   updatedAt: string;
 };
 
+export type ValorantRegion = 'na' | 'eu' | 'ap' | 'kr' | 'latam' | 'br';
+
 export type VaultPayload = {
   secret: string;
   digits: number;
   period: number;
   algo: 'SHA-1' | 'SHA-256' | 'SHA-512';
+  username?: string;
+  password?: string;
+  region?: ValorantRegion;
+  rank?: string;
+  rr?: number;
   riotId?: string;
   tagline?: string;
   notes?: string;

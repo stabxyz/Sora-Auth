@@ -18,6 +18,9 @@ export default function AddAccountDialog({
   const [label, setLabel] = useState('');
   const [issuer, setIssuer] = useState('Riot');
   const [secret, setSecret] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPw, setShowPw] = useState(false);
   const [algo, setAlgo] = useState<'SHA-1' | 'SHA-256' | 'SHA-512'>('SHA-256');
   const [digits, setDigits] = useState(6);
   const [period, setPeriod] = useState(30);
@@ -54,6 +57,8 @@ export default function AddAccountDialog({
       } else {
         if (!label.trim()) throw new Error('label required');
         if (!secretValid) throw new Error('invalid base32 secret');
+        const u = username.trim();
+        const p = password;
         out = {
           label: label.trim(),
           issuer: issuer.trim() || 'account',
@@ -62,6 +67,8 @@ export default function AddAccountDialog({
             digits,
             period,
             algo: algo,
+            ...(u ? { username: u } : {}),
+            ...(p ? { password: p } : {}),
           },
         };
       }
@@ -148,6 +155,34 @@ export default function AddAccountDialog({
                   not a valid base32 string
                 </div>
               ) : null}
+            </Field>
+            <Field label="username (optional)">
+              <input
+                className="input"
+                autoComplete="off"
+                spellCheck={false}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+              />
+            </Field>
+            <Field label="password (optional)">
+              <div className="relative">
+                <input
+                  className="input pr-20"
+                  type={showPw ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPw((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-ink-3 hover:text-ink-1 px-2 py-1 rounded"
+                >
+                  {showPw ? 'hide' : 'show'}
+                </button>
+              </div>
             </Field>
             <div className="grid grid-cols-3 gap-2">
               <Field label="digits">

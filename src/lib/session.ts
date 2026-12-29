@@ -3,11 +3,11 @@ import { randomBytes } from 'node:crypto';
 import { prisma } from './db';
 
 const COOKIE = 'sid';
-const TTL_DAYS = 30;
+const TTL_HOURS = 12;
 
 export async function createSession(userId: string): Promise<string> {
   const id = randomBytes(24).toString('base64url');
-  const expiresAt = new Date(Date.now() + TTL_DAYS * 86400_000);
+  const expiresAt = new Date(Date.now() + TTL_HOURS * 3600_000);
   await prisma.session.create({ data: { id, userId, expiresAt } });
   const jar = await cookies();
   jar.set(COOKIE, id, {
@@ -15,7 +15,6 @@ export async function createSession(userId: string): Promise<string> {
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'lax',
     path: '/',
-    expires: expiresAt,
   });
   return id;
 }

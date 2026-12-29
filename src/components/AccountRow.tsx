@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { totp, secondsLeft } from '@/lib/totp';
-import type { VaultPayload } from '@/types';
+import type { VaultPayload, ValorantRegion } from '@/types';
 
 type Props = {
   id: string;
@@ -10,6 +10,8 @@ type Props = {
   payload: VaultPayload;
   pinned: boolean;
   onCopy: () => void;
+  onCopyUsername?: () => void;
+  onCopyPassword?: () => void;
   onPin: () => void;
   onRename: () => void;
   onRemove: () => void;
@@ -144,9 +146,15 @@ export default function AccountRow(p: Props) {
       </div>
 
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2 text-ink-1">
+        <div className="flex items-center gap-2 text-ink-1 flex-wrap">
           <span className="truncate font-medium">{p.label}</span>
           {p.pinned ? <span className="pill">pinned</span> : null}
+          <RankPill
+            label={p.label}
+            region={p.payload.region}
+            storedRank={p.payload.rank}
+            storedRr={p.payload.rr}
+          />
         </div>
         <div className="text-xs text-ink-3 truncate mt-0.5">{p.issuer}</div>
       </div>
@@ -160,10 +168,34 @@ export default function AccountRow(p: Props) {
       </button>
 
       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+        {p.payload.username && p.onCopyUsername ? (
+          <button
+            className="btn btn-ghost btn-icon"
+            onClick={p.onCopyUsername}
+            title={`copy username (${p.payload.username})`}
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+              <circle cx="12" cy="7" r="4" />
+            </svg>
+          </button>
+        ) : null}
+        {p.payload.password && p.onCopyPassword ? (
+          <button
+            className="btn btn-ghost btn-icon"
+            onClick={p.onCopyPassword}
+            title="copy password"
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+          </button>
+        ) : null}
         <button className="btn btn-ghost btn-icon" onClick={p.onPin} title="pin">
           {p.pinned ? '★' : '☆'}
         </button>
-        <button className="btn btn-ghost btn-icon" onClick={p.onRename} title="rename">
+        <button className="btn btn-ghost btn-icon" onClick={p.onRename} title="edit">
           ✎
         </button>
         <button
@@ -175,5 +207,64 @@ export default function AccountRow(p: Props) {
         </button>
       </div>
     </div>
+  );
+}
+
+function splitRiotId(label: string): { name: string; tag: string } | null {
+  const i = label.lastIndexOf('#');
+  if (i <= 0 || i >= label.length - 1) return null;
+  const name = label.slice(0, i).trim();
+  const tag = label.slice(i + 1).trim();
+  if (!name || !tag) return null;
+  return { name, tag };
+}
+
+function RankPill({
+  label,
+  region,
+  storedRank,
+  storedRr,
+}: {
+  label: string;
+  region?: ValorantRegion;
+  storedRank?: string;
+  storedRr?: number;
+}) {
+  const [rank, setRank] = useState<string | null>(storedRank ?? null);
+  const [rr, setRr] = useState<number | null>(
+    typeof storedRr === 'number' ? storedRr : null,
+  );
+
+  useEffect(() => {
+    const parts = splitRiotId(label);
+    if (!parts) return;
+    const ac = new AbortController();
+    const r = region ?? 'na';
+    const q = new URLSearchParams({ name: parts.name, tag: parts.tag, region: r });
+    fetch(`/api/valorant/rank?${q.toString()}`, { signal: ac.signal, cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((j: { rank?: string | null; rr?: number | null } | null) => {
+        if (!j) return;
+        if (typeof j.rank === 'string') setRank(j.rank);
+        if (typeof j.rr === 'number') setRr(j.rr);
+      })
+      .catch(() => undefined);
+    return () => ac.abort();
+  }, [label, region]);
+
+  if (!rank && rr === null) return null;
+  return (
+    <span
+      className="pill"
+      style={{
+        background: 'rgba(255,79,79,0.08)',
+        border: '1px solid rgba(255,79,79,0.22)',
+        color: 'var(--accent-soft)',
+      }}
+      title={rank ?? ''}
+    >
+      {rank ?? 'rank'}
+      {rr !== null ? ` · ${rr}RR` : ''}
+    </span>
   );
 }

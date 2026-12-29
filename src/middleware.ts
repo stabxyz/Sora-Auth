@@ -16,7 +16,7 @@ export function middleware(req: NextRequest) {
   if (PASS_PREFIXES.some((p) => pathname === p || pathname.startsWith(p + '/'))) {
     return NextResponse.next();
   }
-  const gateActive = Boolean(process.env.SITE_PASSWORD || process.env.DISCORD_BOT_TOKEN);
+  const gateActive = Boolean(process.env.DISCORD_BOT_TOKEN);
   if (!gateActive) return NextResponse.next();
   if (req.cookies.get('sa_gate')?.value === 'ok') return NextResponse.next();
   const url = req.nextUrl.clone();

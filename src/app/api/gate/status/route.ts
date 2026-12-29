@@ -26,10 +26,8 @@ function publicOrigin(req: NextRequest): string {
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
-  const passwordRequired = Boolean(process.env.SITE_PASSWORD);
   const discordRequired = Boolean(process.env.DISCORD_BOT_TOKEN);
   const jar = await cookies();
-  const step1Done = jar.get('sa_gate_step1')?.value === 'ok';
   let authorizeUrl: string | null = null;
   if (discordRequired) {
     const clientId = getClientId();
@@ -56,9 +54,9 @@ export async function GET(req: NextRequest): Promise<Response> {
     }
   }
   return Response.json({
-    passwordRequired,
+    passwordRequired: false,
     discordRequired,
-    step1Done,
+    step1Done: true,
     authorizeUrl,
   });
 }

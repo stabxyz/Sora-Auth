@@ -102,6 +102,21 @@ export default function Vault({
     [toast],
   );
 
+  const onCopyField = useCallback(
+    async (row: Row, field: 'username' | 'password') => {
+      if (!row.payload) return;
+      const v = row.payload[field];
+      if (!v) return;
+      try {
+        await navigator.clipboard.writeText(v);
+        toast.push({ text: `copied ${field}` }, 1500);
+      } catch {
+        toast.push({ text: 'copy failed' });
+      }
+    },
+    [toast],
+  );
+
   async function addAccount(label: string, issuer: string, payload: VaultPayload) {
     const { cipherB64, ivB64 } = await encryptJSON(encKey, payload);
     const r = await fetch('/api/accounts', {
@@ -123,13 +138,55 @@ export default function Vault({
     await load();
   }
 
-  async function renameSave(row: Row, label: string, issuer: string) {
+  async function renameSave(
+    row: Row,
+    label: string,
+    issuer: string,
+    edit: {
+      username?: string;
+      password?: string;
+      region?: VaultPayload['region'];
+    },
+  ) {
+    const body: {
+      label: string;
+      issuer: string;
+      cipherB64?: string;
+      ivB64?: string;
+    } = { label, issuer };
+    if (row.payload) {
+      const u = edit.username ?? row.payload.username ?? '';
+      const p = edit.password ?? row.payload.password ?? '';
+      const region = edit.region ?? row.payload.region;
+      const nextPayload: VaultPayload = {
+        secret: row.payload.secret,
+        digits: row.payload.digits,
+        period: row.payload.period,
+        algo: row.payload.algo,
+        ...(row.payload.riotId ? { riotId: row.payload.riotId } : {}),
+        ...(row.payload.tagline ? { tagline: row.payload.tagline } : {}),
+        ...(row.payload.notes ? { notes: row.payload.notes } : {}),
+        ...(u ? { username: u } : {}),
+        ...(p ? { password: p } : {}),
+        ...(region ? { region } : {}),
+        ...(row.payload.rank ? { rank: row.payload.rank } : {}),
+        ...(typeof row.payload.rr === 'number' ? { rr: row.payload.rr } : {}),
+      };
+      const sameUser = (row.payload.username ?? '') === u;
+      const samePass = (row.payload.password ?? '') === p;
+      const sameRegion = (row.payload.region ?? undefined) === (region ?? undefined);
+      if (!(sameUser && samePass && sameRegion)) {
+        const { cipherB64, ivB64 } = await encryptJSON(encKey, nextPayload);
+        body.cipherB64 = cipherB64;
+        body.ivB64 = ivB64;
+      }
+    }
     await fetch(`/api/accounts/${row.id}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ label, issuer }),
+      body: JSON.stringify(body),
     });
-    toast.push({ text: 'renamed' }, 1500);
+    toast.push({ text: 'saved' }, 1500);
     await load();
   }
 
@@ -248,6 +305,8 @@ export default function Vault({
                   dragging={draggingId === r.id}
                   dragEnabled={search.trim().length === 0}
                   onCopy={() => onCopy(r)}
+                  onCopyUsername={() => onCopyField(r, 'username')}
+                  onCopyPassword={() => onCopyField(r, 'password')}
                   onPin={() => togglePin(r)}
                   onRename={() => setRenameFor(r)}
                   onRemove={() => removeAccount(r)}
@@ -300,8 +359,9 @@ export default function Vault({
         <RenameDialog
           initialLabel={renameFor.label}
           initialIssuer={renameFor.issuer}
+          initialPayload={renameFor.payload}
           onClose={() => setRenameFor(null)}
-          onSave={(l, i) => renameSave(renameFor, l, i)}
+          onSave={(l, i, edit) => renameSave(renameFor, l, i, edit)}
         />
       ) : null}
     </div>

@@ -55,16 +55,6 @@ export async function POST(req: NextRequest): Promise<Response> {
     );
   }
 
-  const passwordRequired = Boolean(process.env.SITE_PASSWORD);
-  if (passwordRequired) {
-    if (jar.get('sa_gate_step1')?.value !== 'ok') {
-      return Response.json(
-        { error: 'password step required', retryable: true },
-        { status: 403 },
-      );
-    }
-  }
-
   const body = (await req.json().catch(() => ({}))) as {
     access_token?: unknown;
     state?: unknown;
@@ -149,14 +139,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     secure: true,
     sameSite: 'lax',
     path: '/',
-    maxAge: 60 * 60 * 24 * 30,
   });
   jar.set('sa_discord_id', signDiscordId(user.id), {
     httpOnly: true,
     secure: true,
     sameSite: 'lax',
     path: '/',
-    maxAge: 60 * 60 * 24 * 30,
   });
   jar.delete('sa_gate_step1');
   jar.delete('sa_oauth_state');

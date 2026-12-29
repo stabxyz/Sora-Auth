@@ -2,7 +2,7 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 
-type Step = 'loading' | 'password' | 'discord' | 'exchanging';
+type Step = 'loading' | 'discord' | 'exchanging';
 
 function safeNext(raw: string | null): string {
   if (!raw) return '/';
@@ -37,8 +37,6 @@ function GateForm() {
   const sp = useSearchParams();
   const next = safeNext(sp.get('next'));
   const [step, setStep] = useState<Step>('loading');
-  const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [authorizeUrl, setAuthorizeUrl] = useState<string | null>(null);
   const [discordIdentity, setDiscordIdentity] = useState<string | null>(null);
@@ -47,9 +45,7 @@ function GateForm() {
   );
 
   async function loadStatus(): Promise<{
-    passwordRequired: boolean;
     discordRequired: boolean;
-    step1Done: boolean;
     authorizeUrl: string | null;
   }> {
     const r = await fetch('/api/gate/status', { cache: 'no-store' });
@@ -61,10 +57,6 @@ function GateForm() {
     try {
       const s = await loadStatus();
       setAuthorizeUrl(s.authorizeUrl);
-      if (s.passwordRequired && !s.step1Done) {
-        setStep('password');
-        return;
-      }
       if (s.discordRequired) {
         setStep('discord');
         return;
@@ -72,11 +64,11 @@ function GateForm() {
       window.location.href = next;
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
-      setStep('password');
+      setStep('discord');
     }
   }
 
-  async function exchangeToken(): Promise<'ok' | 'need_password' | 'retry' | 'failed'> {
+  async function exchangeToken(): Promise<'ok' | 'retry' | 'failed'> {
     const t = pendingToken.current;
     if (!t) return 'failed';
     pendingToken.current = null;
@@ -105,10 +97,6 @@ function GateForm() {
       return 'ok';
     }
     setErr(j.error ?? 'discord sign-in rejected');
-    if (r.status === 403 && j.error === 'password step required') {
-      pendingToken.current = t;
-      return 'need_password';
-    }
     if (j.retryable || r.status === 429 || r.status === 502) {
       pendingToken.current = t;
       return 'retry';
@@ -128,49 +116,6 @@ function GateForm() {
     })();
   }, []);
 
-  async function submitPassword(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setErr(null);
-    try {
-      const r = await fetch('/api/gate/password', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const j = (await r.json().catch(() => ({}))) as {
-        ok?: boolean;
-        next?: string;
-        error?: string;
-      };
-      if (!r.ok || !j.ok) throw new Error(j.error ?? 'wrong password');
-      setPassword('');
-      if (j.next === 'discord') {
-        if (pendingToken.current) {
-          const outcome = await exchangeToken();
-          if (outcome === 'ok') return;
-          pendingToken.current = null;
-        }
-        try {
-          const s = await loadStatus();
-          setAuthorizeUrl(s.authorizeUrl);
-        } catch {
-          /* ignore */
-        }
-        setStep('discord');
-      } else {
-        window.location.href = next;
-      }
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const onPassword = step === 'password';
-  const onDiscord = step === 'discord' || step === 'exchanging';
-
   return (
     <div className="min-h-screen flex items-center justify-center p-6 fade-in">
       <div className="card card-hero w-full max-w-md p-10">
@@ -179,43 +124,12 @@ function GateForm() {
             <span className="brand-dot" />
             Sora Auth
           </div>
-          <div className="step-dots" aria-label={`step ${onDiscord ? 2 : 1} of 2`}>
-            <span className="step-dot" data-on={onPassword ? '1' : onDiscord ? '0' : '0'} />
-            <span className="step-dot" data-on={onDiscord ? '1' : '0'} />
-          </div>
         </div>
 
         {step === 'loading' ? (
           <div className="py-10 text-center">
             <span className="spinner" />
           </div>
-        ) : step === 'password' ? (
-          <form onSubmit={submitPassword} className="space-y-5">
-            <div>
-              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">access password</h2>
-              <p className="text-sm text-ink-3">
-                shared pass required before discord sign-in.
-              </p>
-            </div>
-            <div>
-              <label className="block text-xs text-ink-3 mb-1.5 uppercase tracking-wider">
-                password
-              </label>
-              <input
-                className="input"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoFocus
-                autoComplete="off"
-                required
-              />
-            </div>
-            {err ? <ErrorNote>{err}</ErrorNote> : null}
-            <button type="submit" className="btn btn-primary w-full" disabled={busy}>
-              {busy ? <span className="spinner" /> : 'continue'}
-            </button>
-          </form>
         ) : step === 'exchanging' ? (
           <div className="py-8 text-center">
             <span className="spinner mb-3" />
@@ -229,7 +143,7 @@ function GateForm() {
             <div>
               <h2 className="text-2xl font-semibold tracking-tight mb-1.5">sign in with discord</h2>
               <p className="text-sm text-ink-3 leading-relaxed">
-                you need to be on the sora auth allow list. an admin can add you if you&apos;re not.
+                only whitelisted discord accounts can open the vault.
               </p>
             </div>
             {err ? <ErrorNote>{err}</ErrorNote> : null}
@@ -244,6 +158,9 @@ function GateForm() {
                 DISCORD_BOT_TOKEN is set).
               </ErrorNote>
             )}
+            <p className="text-[11px] text-ink-4 text-center pt-2">
+              sessions are ephemeral · close the tab to log out
+            </p>
           </div>
         )}
       </div>
