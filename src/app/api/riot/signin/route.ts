@@ -21,7 +21,14 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { requireUser, jsonError, HttpError } from '@/lib/session';
 import { checkOrigin } from '@/lib/origin';
-import { checkLock, recordFailureBounded, recordSuccess } from '@/lib/rate-limit';
+import {
+  checkLock,
+  recordFailureBounded,
+  recordSuccess,
+  recordSigninAttempt,
+  getUserMfaFailureCount,
+  MAX_USER_MFA_ATTEMPTS,
+} from '@/lib/rate-limit';
 import { CookieJar, sealBytes, signIn } from '@/lib/riot';
 import { finalizeReady, type SigninStateBlob } from '@/lib/riot/signin-flow';
 
@@ -43,6 +50,26 @@ export async function POST(req: NextRequest): Promise<Response> {
     const password = (body.password || '').toString();
     if (!username || !password)
       throw new HttpError(400, 'username and password required');
+
+    // Per-user signin attempt cap: 10 posts / 15 min, independent of
+    // result. Stops an attacker from cycling signinTokens to reset the
+    // per-session MFA counter — the per-user MFA counter below is the
+    // second layer, this one keeps them from spinning the loop at all.
+    const attempts = recordSigninAttempt(user.id);
+    if (attempts.limited)
+      throw new HttpError(
+        429,
+        'too many signin attempts, try again later',
+      );
+
+    // Cross-session MFA brute-force guard: a hijacked password cycling
+    // the signin flow still accumulates MFA failures on this counter,
+    // which survives SigninSession destruction.
+    if (getUserMfaFailureCount(user.id, username) >= MAX_USER_MFA_ATTEMPTS)
+      throw new HttpError(
+        429,
+        'too many mfa attempts for this account, try again later',
+      );
 
     const key = `riot-signin:${user.id}`;
     const now = Date.now();

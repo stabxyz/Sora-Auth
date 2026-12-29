@@ -18,6 +18,10 @@ import {
   recordMfaFailure,
   clearMfaFailures,
   MAX_MFA_ATTEMPTS,
+  recordUserMfaFailure,
+  clearUserMfaFailures,
+  getUserMfaFailureCount,
+  MAX_USER_MFA_ATTEMPTS,
 } from '@/lib/rate-limit';
 import { CookieJar, submitMfaCode, openBytes } from '@/lib/riot';
 import { finalizeReady, type SigninStateBlob } from '@/lib/riot/signin-flow';
@@ -25,13 +29,27 @@ import { finalizeReady, type SigninStateBlob } from '@/lib/riot/signin-flow';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-async function failOnce(signinToken: string, now: number): Promise<number> {
-  const count = recordMfaFailure(signinToken, now);
-  if (count >= MAX_MFA_ATTEMPTS) {
-    await prisma.signinSession.delete({ where: { id: signinToken } }).catch(() => {});
+async function failOnce(
+  signinToken: string,
+  userId: string,
+  username: string,
+  now: number,
+): Promise<{ sessionCount: number; userLimited: boolean }> {
+  // Per-session counter: hard cap keyed on the signinToken itself.
+  const sessionCount = recordMfaFailure(signinToken, now);
+  // Per-user counter: survives SigninSession destruction so a cycling
+  // attacker can't reset their guess budget by starting a fresh signin.
+  const userResult = recordUserMfaFailure(userId, username);
+  // Either counter tripping drops the SigninSession row — the signin
+  // flow has to restart, and the per-user counter above keeps the
+  // restart from resetting the guess budget.
+  if (sessionCount >= MAX_MFA_ATTEMPTS || userResult.limited) {
+    await prisma.signinSession
+      .delete({ where: { id: signinToken } })
+      .catch(() => {});
     clearMfaFailures(signinToken);
   }
-  return count;
+  return { sessionCount, userLimited: userResult.limited };
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
@@ -59,6 +77,21 @@ export async function POST(req: NextRequest): Promise<Response> {
     const state = openBytes<SigninStateBlob>(session.cookieJar as Buffer);
     const jar = CookieJar.fromJSON(state.jar);
 
+    // Per-user MFA cap — independent of signinToken so cycling signins
+    // can't reset it. Checked here before we spend a Riot call.
+    if (
+      getUserMfaFailureCount(user.id, state.username) >= MAX_USER_MFA_ATTEMPTS
+    ) {
+      await prisma.signinSession
+        .delete({ where: { id: session.id } })
+        .catch(() => {});
+      clearMfaFailures(signinToken);
+      throw new HttpError(
+        429,
+        'too many mfa attempts for this account, try again later',
+      );
+    }
+
     const result = await submitMfaCode(jar, code);
 
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
@@ -72,15 +105,37 @@ export async function POST(req: NextRequest): Promise<Response> {
     };
 
     if (result.stage === 'auth_failure') {
-      const count = await failOnce(signinToken, now);
-      if (count >= MAX_MFA_ATTEMPTS) {
+      const { sessionCount, userLimited } = await failOnce(
+        signinToken,
+        user.id,
+        state.username,
+        now,
+      );
+      if (userLimited) {
+        throw new HttpError(
+          429,
+          'too many mfa attempts for this account, try again later',
+        );
+      }
+      if (sessionCount >= MAX_MFA_ATTEMPTS) {
         throw new HttpError(429, 'too many failed mfa attempts, start over');
       }
       throw new HttpError(401, result.message || 'bad mfa code');
     }
     if (result.stage === 'rate_limited') {
-      const count = await failOnce(signinToken, now);
-      if (count >= MAX_MFA_ATTEMPTS) {
+      const { sessionCount, userLimited } = await failOnce(
+        signinToken,
+        user.id,
+        state.username,
+        now,
+      );
+      if (userLimited) {
+        throw new HttpError(
+          429,
+          'too many mfa attempts for this account, try again later',
+        );
+      }
+      if (sessionCount >= MAX_MFA_ATTEMPTS) {
         throw new HttpError(429, 'too many failed mfa attempts, start over');
       }
       throw new HttpError(
@@ -98,6 +153,10 @@ export async function POST(req: NextRequest): Promise<Response> {
     // ok → finalize into a fresh ready session row, then drop this one.
     await prisma.signinSession.delete({ where: { id: session.id } }).catch(() => {});
     clearMfaFailures(signinToken);
+    // Successful MFA clears the cross-session guess budget for this
+    // (localUser, riotUsername) — the attacker couldn't have guessed it,
+    // so the counter is doing its job and the real owner gets a fresh slate.
+    clearUserMfaFailures(user.id, state.username);
     const { session: next, riotId, puuid } = await finalizeReady(
       user.id,
       nextState,

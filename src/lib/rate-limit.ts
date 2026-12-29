@@ -200,6 +200,139 @@ export function clearCaptchaReplays(signinToken: string): void {
   captchaStore.delete(signinToken);
 }
 
+// -----------------------------------------------------------------------
+// Per-user MFA failure counter.
+//
+// Keyed on `${userId}::${usernameLower}`, so it survives SigninSession
+// destruction (either hitting MAX_MFA_ATTEMPTS or the user cancelling and
+// restarting). Without this, an attacker with a stolen Riot password
+// could cycle signinTokens indefinitely, burning 4 free guesses at the
+// 6-digit email code per cycle.
+//
+// Independent of the signinToken-keyed `mfaStore` above: that one is the
+// per-session guard (one hijacked cookie ≠ bruteforce of a different
+// session). This one is the cross-session per-(local-account, Riot-login)
+// guard. Both tick on every failed attempt; either tripping returns 429.
+// -----------------------------------------------------------------------
+
+export const MAX_USER_MFA_ATTEMPTS = 8;
+
+type UserMfaEntry = { failures: number; firstFailureAt: number };
+type UserMfaStore = Map<string, UserMfaEntry>;
+
+const umg = globalThis as unknown as { __saUserMfaFailStore?: UserMfaStore };
+if (!umg.__saUserMfaFailStore) umg.__saUserMfaFailStore = new Map();
+const userMfaStore = umg.__saUserMfaFailStore;
+
+const USER_MFA_WINDOW_MS = 30 * 60_000;
+
+function userMfaKey(userId: string, username: string): string {
+  return `${userId}::${username.toLowerCase()}`;
+}
+
+function userMfaPruneIfNeeded(): void {
+  if (userMfaStore.size <= MAX_STORE_ENTRIES) return;
+  const now = Date.now();
+  for (const [k, v] of userMfaStore) {
+    if (now > v.firstFailureAt + USER_MFA_WINDOW_MS) userMfaStore.delete(k);
+  }
+  if (userMfaStore.size <= MAX_STORE_ENTRIES) return;
+  const over = userMfaStore.size - MAX_STORE_ENTRIES;
+  let dropped = 0;
+  for (const k of userMfaStore.keys()) {
+    if (dropped >= over) break;
+    userMfaStore.delete(k);
+    dropped++;
+  }
+}
+
+export function recordUserMfaFailure(
+  userId: string,
+  username: string,
+): { count: number; limited: boolean } {
+  userMfaPruneIfNeeded();
+  const now = Date.now();
+  const key = userMfaKey(userId, username);
+  const prev = userMfaStore.get(key);
+  if (!prev || now > prev.firstFailureAt + USER_MFA_WINDOW_MS) {
+    userMfaStore.set(key, { failures: 1, firstFailureAt: now });
+    return { count: 1, limited: 1 >= MAX_USER_MFA_ATTEMPTS };
+  }
+  const next = prev.failures + 1;
+  userMfaStore.set(key, { failures: next, firstFailureAt: prev.firstFailureAt });
+  return { count: next, limited: next >= MAX_USER_MFA_ATTEMPTS };
+}
+
+export function getUserMfaFailureCount(userId: string, username: string): number {
+  const key = userMfaKey(userId, username);
+  const e = userMfaStore.get(key);
+  if (!e) return 0;
+  if (Date.now() > e.firstFailureAt + USER_MFA_WINDOW_MS) {
+    userMfaStore.delete(key);
+    return 0;
+  }
+  return e.failures;
+}
+
+export function clearUserMfaFailures(userId: string, username: string): void {
+  userMfaStore.delete(userMfaKey(userId, username));
+}
+
+// -----------------------------------------------------------------------
+// Per-user /api/riot/signin attempt counter.
+//
+// Ticks on EVERY entry to /api/riot/signin (before auth runs), independent
+// of result. Caps cycling attackers who drive the signin endpoint to spin
+// up fresh SigninSession rows — each cycle gives them a new signinToken
+// (and, before the user-scoped MFA counter above, a fresh MFA guess
+// budget). 10 attempts / 15 min / userId.
+// -----------------------------------------------------------------------
+
+export const MAX_SIGNIN_ATTEMPTS = 10;
+
+type SigninAttemptEntry = { count: number; firstAt: number };
+type SigninAttemptStore = Map<string, SigninAttemptEntry>;
+
+const sag = globalThis as unknown as {
+  __saSigninAttemptStore?: SigninAttemptStore;
+};
+if (!sag.__saSigninAttemptStore) sag.__saSigninAttemptStore = new Map();
+const signinAttemptStore = sag.__saSigninAttemptStore;
+
+const SIGNIN_ATTEMPT_WINDOW_MS = 15 * 60_000;
+
+function signinAttemptPruneIfNeeded(): void {
+  if (signinAttemptStore.size <= MAX_STORE_ENTRIES) return;
+  const now = Date.now();
+  for (const [k, v] of signinAttemptStore) {
+    if (now > v.firstAt + SIGNIN_ATTEMPT_WINDOW_MS) signinAttemptStore.delete(k);
+  }
+  if (signinAttemptStore.size <= MAX_STORE_ENTRIES) return;
+  const over = signinAttemptStore.size - MAX_STORE_ENTRIES;
+  let dropped = 0;
+  for (const k of signinAttemptStore.keys()) {
+    if (dropped >= over) break;
+    signinAttemptStore.delete(k);
+    dropped++;
+  }
+}
+
+export function recordSigninAttempt(userId: string): {
+  count: number;
+  limited: boolean;
+} {
+  signinAttemptPruneIfNeeded();
+  const now = Date.now();
+  const prev = signinAttemptStore.get(userId);
+  if (!prev || now > prev.firstAt + SIGNIN_ATTEMPT_WINDOW_MS) {
+    signinAttemptStore.set(userId, { count: 1, firstAt: now });
+    return { count: 1, limited: 1 > MAX_SIGNIN_ATTEMPTS };
+  }
+  const next = prev.count + 1;
+  signinAttemptStore.set(userId, { count: next, firstAt: prev.firstAt });
+  return { count: next, limited: next > MAX_SIGNIN_ATTEMPTS };
+}
+
 export function clientIp(req: {
   headers: { get: (name: string) => string | null };
 }): string {
