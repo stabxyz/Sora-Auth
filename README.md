@@ -65,3 +65,5 @@ Open http://localhost:3000.
 
 MIT. Not affiliated with Riot Games. Not affiliated with the upstream
 `dancer/authenticator` project.
+
+<!-- deploy touch 2026-12-30 -->
